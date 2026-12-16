@@ -25,5 +25,9 @@ RUN uv sync --locked --no-dev --no-install-project
 COPY runner/dlt_runner ./dlt_runner
 COPY runner/custom ./custom
 
+# Logged at the start of every run, since the tasks normally use a moving tag.
+ARG GIT_SHA=unknown
+ENV DLT_RUNNER_GIT_SHA=$GIT_SHA
+
 USER runner
 CMD ["python", "-m", "dlt_runner"]

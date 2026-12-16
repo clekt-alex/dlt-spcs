@@ -2,12 +2,13 @@ import json
 
 import pytest
 
-from plan_counts import counts
+from plan_counts import changes, counts
 
 
-def plan(*actions, applyable=True, mode="managed"):
-    changes = [{"mode": mode, "change": {"actions": list(action)}} for action in actions]
-    return json.dumps({"applyable": applyable, "errored": False, "resource_changes": changes})
+def plan(*actions, applyable=True, mode="managed", addresses=None):
+    addresses = addresses or [f"snowflake_task.t{i}" for i in range(len(actions))]
+    resources = [{"address": a, "mode": mode, "change": {"actions": list(action)}} for a, action in zip(addresses, actions)]
+    return json.dumps({"applyable": applyable, "errored": False, "resource_changes": resources})
 
 
 def test_each_action_is_counted():
@@ -38,3 +39,25 @@ def test_changes_to_outputs_only_are_not_called_no_changes():
 def test_anything_but_a_finished_plan_fails_without_printing_it(data):
     with pytest.raises(SystemExit, match="^Terraform's JSON output is not a finished plan.$"):
         counts(data)
+
+
+def test_changes_list_each_resource_with_its_action():
+    data = plan(["create"], ["update"], ["delete"], ["delete", "create"], ["no-op"], ["forget"])
+    assert changes(data) == (
+        "create:snowflake_task.t0 update:snowflake_task.t1 delete:snowflake_task.t2 replace:snowflake_task.t3"
+    )
+
+
+def test_changes_keep_for_each_keys():
+    data = plan(["update"], addresses=['snowflake_task.pipeline["github_api"]'])
+    assert changes(data) == 'update:snowflake_task.pipeline["github_api"]'
+
+
+def test_changes_leave_out_data_sources_and_say_none_when_empty():
+    assert changes(plan(["read"], mode="data")) == "none"
+    assert changes('{"applyable": false, "errored": false}') == "none"
+
+
+@pytest.mark.parametrize("address", ['x.y["a b"]', 'x.y["a\nb"]', "x" * 201, "", 'x.y["$(id)"]'])
+def test_an_address_with_other_characters_is_hidden(address):
+    assert changes(plan(["update"], addresses=[address])) == "update:?"

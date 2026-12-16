@@ -87,6 +87,11 @@ def test_missing_config_exits_nonzero(tmp_path):
     assert "PIPELINE_CONFIG is not set" in result.stderr
 
 
+def test_start_names_the_commit_the_image_was_built_from(tmp_path):
+    result = run_module(tmp_path, DLT_RUNNER_GIT_SHA="3f9c2a1e")
+    assert "dlt-runner built from commit 3f9c2a1e" in result.stderr
+
+
 def test_failing_api_call_exits_nonzero_without_leaking_secrets(tmp_path, api_url):
     config = {
         "name": "p",

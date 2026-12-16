@@ -71,7 +71,7 @@ terraform workspace new dev
 Copy-Item environments/dev.tfvars.example environments/dev.tfvars
 ```
 
-Edit `environments/dev.tfvars`, which Git ignores. Choose `name_prefix` with care and don't change it after the first deployment: Terraform would recreate the secrets and the image repository, and their values and images would be lost. `image_tag` has no default and no image exists yet, so leave the placeholder `0000000`. A pipeline with `enabled: false` never tries to use it unless you run its task by hand.
+Edit `environments/dev.tfvars`, which Git ignores. Choose `name_prefix` with care and don't change it after the first deployment: Terraform would recreate the secrets and the image repository, and their values and images would be lost. Leave `image_tag` out: the tasks then use the image tagged with the environment's name, here `dev`. No image exists yet, but a pipeline with `enabled: false` never tries to use one unless you run its task by hand.
 
 Before you set `github_repository`, create and restrict the GitHub environment `snowflake-image-dev`, as described in steps 1 and 2 of the [GitHub setup](#github-setup). Terraform creates a Snowflake user that trusts this environment by name. If it doesn't exist, GitHub creates it on first use without any protection, and anyone with write access could then log in from any branch.
 
@@ -121,7 +121,7 @@ Finish the [GitHub setup](#github-setup), then run the workflow from `main`. The
 gh workflow run image.yml --ref main -f environment=dev
 ```
 
-The job summary shows `Pushed tag: dlt-runner:<commit SHA>`. Put the SHA in `image_tag` and repeat the apply from step 3.
+The job summary shows two tags: `dlt-runner:<commit SHA>` and `dlt-runner:dev`. The tasks use `dev`, so no apply is needed.
 
 ### 5. Set the secrets
 
@@ -171,11 +171,13 @@ gh variable set SNOWFLAKE_PUSH_ENABLED --body "true"
 SELECT CURRENT_ORGANIZATION_NAME() || '-' || CURRENT_ACCOUNT_NAME();
 ```
 
-The workflow runs on its own only for changes to `runner/`, `pyproject.toml`, `uv.lock`, `.dockerignore` or the workflow file. Pull requests that touch these build and test the image but never push it; merging to `main` also pushes it to `dev`. Other commits have no image, so don't use their SHA as a tag. For another environment, or to build the current `main` regardless of what changed, start the workflow by hand. Its `environment` input is the short name, such as `dev`.
+The workflow runs on its own only for changes to `runner/`, `pyproject.toml`, `uv.lock`, `.dockerignore` or the workflow file. Pull requests that touch these build and test the image but never push it; merging to `main` also pushes it to `dev`. The image is built and tested once, and that same image is pushed twice: under its commit SHA and under the environment's name. The tasks use the environment's tag, so the next task run after a push starts the new image without a Terraform apply, and its log begins with `dlt-runner built from commit <SHA>`. Other commits have no image, so don't use their SHA as a tag.
+
+To hold an environment on one image, set `image_tag` to that image's commit SHA and apply; pushes then no longer reach its tasks. Remove the setting and apply again to follow the environment's tag once more. To roll back without pinning, start the workflow by hand on the older commit's code, which moves the tag back. That each task run picks up the moved tag is expected but not yet confirmed against Snowflake, so check the commit in the first run's log after a push. For another environment, or to build the current `main` regardless of what changed, start the workflow by hand. Its `environment` input is the short name, such as `dev`.
 
 ## Deploying from GitHub
 
-The `deploy` workflow runs Terraform after a merge to `main` that changes `terraform/` or `pipelines/`. It plans, waits for approval, then applies exactly that plan. It is off until you enable it, and it has not yet run against a real account.
+The `deploy` workflow runs Terraform after a merge to `main` that changes `terraform/` or `pipelines/`. It plans, waits for approval if the environment has required reviewers, then applies exactly that plan. It is off until you enable it, and it has not yet run against a real account.
 
 State is kept on a branch called `terraform-state`, one encrypted file per environment. The plan passed between the two jobs is encrypted too.
 
@@ -183,7 +185,7 @@ State is kept on a branch called `terraform-state`, one encrypted file per envir
 
 The first deployment stays manual, because it creates the user that the workflow logs in as. Finish the steps above, then continue from the `terraform` folder with the `dev` workspace selected. Keep the order of the first two steps: the user has admin rights, and only the environment's rules decide who can log in as it.
 
-1. Under Settings > Environments, create `snowflake-terraform-dev`. Allow only the `main` branch for now and add yourself or a colleague under "Required reviewers". If you are the only reviewer, leave "Prevent self-review" off. Repository admins can skip the approval by default, which can be turned off in the environment's settings.
+1. Under Settings > Environments, create `snowflake-terraform-dev`. Allow only the `main` branch for now. "Required reviewers" are optional. Without them every run starts at once, which suits a repository where only you can push. Add them before anyone else gets write access: see [Approving a run](#approving-a-run). If you are the only reviewer, leave "Prevent self-review" off. Repository admins can skip the approval by default, which can be turned off in the environment's settings.
 2. Add `github_deploy = true` to `environments/dev.tfvars` and apply. `github_repository` must be set. This creates the service user `DEV_DLT_DEPLOY` with your `admin_role`. From now on, never delete or rename the GitHub environment while this user exists. GitHub would recreate it without protection, and anyone with write access could log in as that admin.
 3. Create a key, a separate one for each environment. Save it in a password manager before going on.
 
@@ -203,13 +205,14 @@ uv run --only-group tfstate ../scripts/tfstate.py push --environment dev
 ```powershell
 $env:TFSTATE_KEY | gh secret set TFSTATE_KEY --env snowflake-terraform-dev
 Get-Content -Raw environments/dev.tfvars | gh secret set TFVARS --env snowflake-terraform-dev
-gh variable set IMAGE_TAG --env snowflake-terraform-dev --body "<commit SHA of the image>"
 gh variable set SNOWFLAKE_DEPLOY_ENABLED --body "true"
 ```
 
-The workflow replaces `user` and `image_tag` from the file with the deploy user and `IMAGE_TAG`. Everything else comes from `TFVARS`, so set that secret again whenever you change the file. Keep each list in the file on one line: GitHub masks every line of a secret, and a line with only `]` would blank out that character throughout the plan. To roll out a new image, change `IMAGE_TAG` and run `gh workflow run deploy.yml --ref main -f environment=dev`.
+The workflow replaces `user` from the file with the deploy user. If the environment has an `IMAGE_TAG` variable, that replaces `image_tag` too and pins the image; leave it unset to follow the environment's tag. Everything else comes from `TFVARS`, so set that secret again whenever you change the file. Keep each list in the file on one line: GitHub masks every line of a secret, and a line with only `]` would blank out that character throughout the plan. A new image needs no deployment, unless `IMAGE_TAG` pins one.
 
 ### Approving a run
+
+This applies only if the environment has required reviewers. Without them, both jobs run straight away.
 
 GitHub asks for approval twice, before the plan and before the apply, because both jobs use the same environment. The first approval is the important one, because the plan job already logs in with full admin rights and runs whatever is on `main`. Before you give it, check the commit and everything merged since the last deployment. Before the second, read the plan in the log of the `plan` job. Reject it if it wants to create objects that should already exist, since that can mean it started from an old state. When nothing has changed, there is no second request.
 
@@ -223,9 +226,9 @@ The `terraform-plan` workflow shows what a pull request would change in `dev` be
 
 `SNOWFLAKE_DEPLOY_ENABLED` switches it on together with `deploy`. The environment must also accept pull requests: in `snowflake-terraform-dev`, under "Deployment branches and tags", add a branch rule `refs/pull/*/merge` next to `main`. Do this for `dev` only. Without the rule GitHub refuses to start the job, and the check fails. Plans also need the state that `dev`'s first deployment stores, so they fail until you have finished the steps above.
 
-Every plan waits for a reviewer, and so does every new commit, which cancels the plan before it. Approving runs code that nobody has merged, with the admin login, `TFVARS` and the state key within its reach. It could change the Snowflake account or copy those secrets, whatever the workflow file says, because that file comes from the pull request too. The approval is the real protection. Read the whole diff first, including changes under `.github/` and `scripts/`, and check that the run is for the commit you read.
+A plan runs code that nobody has merged, with the admin login, `TFVARS` and the state key within its reach. It could change the Snowflake account or copy those secrets, whatever the workflow file says, because that file comes from the pull request too. Without required reviewers, every plan starts as soon as a commit is pushed, so anyone who can push a branch to this repository can use the admin login. That is acceptable only while you are the sole person with write access; add reviewers before that changes. With reviewers, every plan and every new commit waits, and a new commit cancels the plan before it. Read the whole diff before approving, including changes under `.github/` and `scripts/`, and check that the run is for the commit you read.
 
-The plan's log is public, like that of a deployment. The pull request comment gets only the counts, such as "2 to add, 1 to change, 0 to destroy", and a link to the run. A replaced object counts once as added and once as destroyed, as in Terraform's own summary. Three zeros mean that only outputs or addresses in the state change.
+The plan's log is public, like that of a deployment. The pull request comment gets the counts, such as "2 to add, 1 to change, 0 to destroy", the address of each resource that changes with `+`, `~`, `-` or `-/+` in front (up to 30), and a link to the run. It never shows values: for those, read the log. A replaced object counts once as added and once as destroyed, as in Terraform's own summary. Three zeros mean that only outputs or addresses in the state change.
 
 Until a plan finishes, the comment has no row for it. A rejected plan is shown as not run. If you cancel the run yourself, no row is added. The plan uses `main` as it was when the commit was pushed and the stored state at the time of approval, so the plan made after the merge can differ. A waiting plan doesn't hold up deployments or other checks. It blocks the merge only if you make it a required check, which is best avoided. Reject plans you no longer need; closing the pull request doesn't cancel them.
 
@@ -241,7 +244,7 @@ terraform apply "-var-file=environments/dev.tfvars"
 uv run --only-group tfstate ../scripts/tfstate.py push --environment dev
 ```
 
-Keep `image_tag` in your file equal to `IMAGE_TAG`, or a local apply changes the image back. Switch `github_deploy` off only from your own machine: the workflow would be deleting the user it is logged in as.
+If `IMAGE_TAG` is set, keep `image_tag` in your file equal to it, or a local apply changes the image back. Switch `github_deploy` off only from your own machine: the workflow would be deleting the user it is logged in as.
 
 If the workflow couldn't store the state, it attaches it to the run, encrypted, as `unpushed-state`. Don't approve another run until you have put it in place and pushed it:
 
@@ -255,7 +258,7 @@ uv run --only-group tfstate ../scripts/tfstate.py push --environment dev
 
 ### Limits
 
-- The deploy user holds `admin_role`, which is `ACCOUNTADMIN` by default, in the plan job as well as the apply job. Anyone who can change `main` and get a run approved can do anything in the account. For `dev`, once [pull requests may plan](#plans-on-pull-requests), an approved pull request is enough. Snowflake checks only the repository and environment name, so the branch rules and the reviewers are what protect it.
+- The deploy user holds `admin_role`, which is `ACCOUNTADMIN` by default, in the plan job as well as the apply job. Anyone who can change `main`, and get the run approved if the environment has reviewers, can do anything in the account. For `dev`, once [pull requests may plan](#plans-on-pull-requests), pushing a branch is enough, plus an approval if there are reviewers. Snowflake checks only the repository and environment name, so the branch rules and the reviewers are what protect it.
 - In a public repository the plan and apply logs are public. The organization and account names are masked; role, database and pipeline names are not, and a Snowflake error message may show more.
 - Nothing locks the state against a local apply. If two people apply from the same state, the second push is refused, whatever its serial number, and someone has to compare the two by hand. `pull` and `push` note which stored file the local state came from in `terraform.tfstate.pulled`, next to the state. If that file is missing, `push` refuses too and says how to continue.
 - Without the key, the stored state can't be read. Unless a local copy survives, every object has to be imported again.
@@ -315,7 +318,7 @@ def build(config, secrets):
     """config is the source section, secrets maps names to values; return a dlt source."""
 ```
 
-Custom code is part of the image, so a change needs a new image and a new `image_tag`. The code can read its secrets in plain text. Review it accordingly.
+Custom code is part of the image, so a change takes effect once the image workflow has pushed it. The code can read its secrets in plain text. Review it accordingly.
 
 ## Secrets
 
@@ -404,4 +407,4 @@ Remove-Item Env:TF_WORKSPACE
 
 The tests expect the `default` workspace and fail while `dev` is selected. `TF_WORKSPACE` overrides the selection for every Terraform command, including `plan` and `apply`, so don't skip the last line.
 
-Each pull request gets one comment, updated on every run, with the result of each Terraform check, the script tests, and the image tests and build. If [plans on pull requests](#plans-on-pull-requests) are on, it also shows the plan's counts. Pull requests from forks and Dependabot get no comment.
+Each pull request gets one comment, updated on every run, with the result of the image build (its tests and checks included) and, if [plans on pull requests](#plans-on-pull-requests) are on, the plan's counts and changed resources. The Terraform checks and script tests show only as the pull request's own checks. Pull requests from forks and Dependabot get no comment.

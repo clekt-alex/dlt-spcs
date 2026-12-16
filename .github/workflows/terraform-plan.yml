@@ -1,8 +1,8 @@
 name: terraform-plan
 
 # Plans a pull request against dev, with the same admin login as deploy.yml. This file
-# comes from the pull request, so nothing in it is a protection: the approval that GitHub
-# environment snowflake-terraform-dev asks for is.
+# comes from the pull request, so nothing in it is a protection: the branch rules and any
+# required reviewers of GitHub environment snowflake-terraform-dev are.
 on:
   pull_request:
     paths:
@@ -34,6 +34,7 @@ jobs:
     outputs:
       started: ${{ steps.checkout.outcome }}
       counts: ${{ steps.counts.outputs.counts }}
+      changes: ${{ steps.counts.outputs.changes }}
     env:
       TF_WORKSPACE: dev
       TF_IN_AUTOMATION: "true"
@@ -84,18 +85,23 @@ jobs:
           tfvars="$RUNNER_TEMP/plan.tfvars"
           printf '%s\n' "$TFVARS" > "$tfvars"
           prefix=$(sed -nE 's/^[[:space:]]*name_prefix[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$tfvars")
-          # Later options win: these replace the user and image_tag in the file.
+          # Later options win: these replace the user and image_tag in the file. Without
+          # IMAGE_TAG the tasks use the environment's tag, as in deploy.yml.
+          tag=()
+          if [ -n "$IMAGE_TAG" ]; then tag=(-var="image_tag=$IMAGE_TAG"); fi
           exec bash ../scripts/ci-terraform.sh plan -lock=false -out="$RUNNER_TEMP/tfplan" \
-            -var-file="$tfvars" -var="user=${prefix}_DLT_DEPLOY" -var="image_tag=$IMAGE_TAG"
+            -var-file="$tfvars" -var="user=${prefix}_DLT_DEPLOY" "${tag[@]}"
 
       # The JSON holds sensitive values in plain text, so only the script may see it.
       - name: Count the changes
         id: counts
         shell: bash # with pipefail
         run: |
-          counts=$(terraform show -json "$RUNNER_TEMP/tfplan" |
+          summary=$(terraform show -json "$RUNNER_TEMP/tfplan" |
             uv run --locked --only-group tfstate ../scripts/plan_counts.py)
+          { read -r counts; read -r changes; } <<< "$summary"
           echo "counts=$counts" >> "$GITHUB_OUTPUT"
+          echo "changes=$changes" >> "$GITHUB_OUTPUT"
 
   comment:
     needs: plan
@@ -105,8 +111,9 @@ jobs:
     uses: ./.github/workflows/pr-comment.yml
     with:
       workflow: terraform-plan
-      # The counts come from unmerged code, so they are passed apart and checked there.
+      # The counts and changes come from unmerged code, so they are passed apart and checked there.
       counts: ${{ needs.plan.outputs.counts }}
+      changes: ${{ needs.plan.outputs.changes }}
       results: >-
         Plan for dev: ${{
           needs.plan.outputs.started == '' && 'not started'
