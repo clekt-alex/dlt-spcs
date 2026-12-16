@@ -10,8 +10,8 @@ terraform {
 resource "snowflake_secret_with_generic_string" "pipeline" {
   for_each = toset(["TICKETS_API__ACCESS_TOKEN"])
 
-  database      = "DEV_DLT"
-  schema        = "DLT_PLATFORM"
+  database      = "ADMIN_DB"
+  schema        = "DLT"
   name          = each.key
   secret_string = "set-by-operator"
 }

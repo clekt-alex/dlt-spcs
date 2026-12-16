@@ -98,7 +98,10 @@ The other variables are optional:
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `reader_roles` | `[]` | Existing roles, such as an analyst role, that may read the loaded data. They get access to the database and to schemas, tables and views created after the grant, but not to a warehouse. |
-| `create_database` | `true` | Creates `<name_prefix>_DLT`. If `false`, set `database_name` to an existing database. Two environments can't share one, because both would use the schema `DLT_PLATFORM`. |
+| `platform_schema` | `DLT` | Schema in the admin database for this environment's tasks, secrets, network rules and image repository. Keep `DLT` with one environment per account. When environments share an account, give each its own, such as `DLT_DEV` and `DLT_TEST`; the example file uses `DLT_DEV`. |
+| `admin_database_name` | `ADMIN_DB` | Database that holds the platform schema. |
+| `create_admin_database` | `true` | Creates the admin database. When environments share an account, set it to `false` in all but one of them: the first to apply creates it, and Terraform refuses to drop it. |
+| `create_database` | `true` | Creates `<name_prefix>_DLT` for the loaded data. If `false`, set `database_name` to an existing database. Environments sharing an account need different ones, since dataset schemas would collide. |
 | `create_warehouse` | `true` | Creates the X-Small warehouse `<name_prefix>_DLT_WH`. If `false`, set `warehouse_name` to an existing one. |
 | `max_nodes` | `1` | Maximum nodes in the compute pool that runs the jobs. |
 | `extra_egress_hosts` | `[]` | Hosts that every pipeline may reach, in addition to its own list. See [below](#if-a-job-cant-reach-snowflakes-stage). |
@@ -176,7 +179,15 @@ Merges to `main` push the image to `dev` and deploy `dev` only. `test` and `prod
 
 For `prod`, say, create the folder `pipelines/prod` with its pipeline files and a GitHub environment `snowflake-image-prod`, restricted to `main`, with its own two secrets. Then follow the steps above with a new workspace `prod` and a file `environments/prod.tfvars`, which needs its own `environment` and `name_prefix`. The targeted apply in step 2 is needed again. Each environment has its own image repository, so run the workflow with `-f environment=prod` too. To deploy it from GitHub as well, repeat [that section](#deploying-from-github) with `snowflake-terraform-prod`, and start `deploy.yml` with `-f environment=prod`: merges deploy only `dev`.
 
-Environments can share a Snowflake account, with a different `name_prefix` each, or use different accounts, since each `.tfvars` file and GitHub environment holds its own account. Sharing one doesn't isolate them: the deploy login of either is an admin of the whole account.
+Environments can share a Snowflake account or use one each, since each `.tfvars` file and GitHub environment holds its own account.
+
+| Layout | `platform_schema` | `create_admin_database` |
+| --- | --- | --- |
+| dev and test in one account | `DLT_DEV` and `DLT_TEST` | `true` in dev, `false` in test |
+| prod in its own account | `DLT` (the default) | `true` |
+| one account per environment | `DLT` everywhere | `true` everywhere |
+
+Each environment also needs its own `name_prefix`, which keeps its data database, warehouse, pool and roles apart. Sharing an account doesn't isolate environments: the deploy login of either is an admin of the whole account.
 
 ## GitHub setup
 
@@ -305,7 +316,7 @@ Create `pipelines/<environment>/<name>.yaml` and apply. The file name is the pip
 | --- | --- | --- |
 | `type` | yes | `csv`, `api` or `custom` |
 | `schedule` | yes | Five cron fields and a time zone, such as `"0 2 * * * UTC"` |
-| `dataset` | yes | Target schema, created by dlt. It must be new or owned by the loader role, and can't be `DLT_PLATFORM` or `PUBLIC`. |
+| `dataset` | yes | Target schema, created by dlt. It must be new or owned by the loader role, and can't be `PUBLIC`. |
 | `egress` | yes | Hosts the job may reach, such as `api.example.com:443` or `*.example.com`. At least one, without `https://`. |
 | `source` | yes | Settings for the type, described below |
 | `secrets` | no | Secret names: lower-case letters, digits and underscores. Default: none. |
@@ -357,7 +368,7 @@ Terraform creates each secret with the value `REPLACE_ME` and never changes it a
 
 ```sql
 USE ROLE ACCOUNTADMIN;  -- or your admin_role
-ALTER SECRET DEV_DLT.DLT_PLATFORM.GITHUB_API__ACCESS_TOKEN
+ALTER SECRET ADMIN_DB.DLT_DEV.GITHUB_API__ACCESS_TOKEN
   SET SECRET_STRING = '<token>';
 ```
 
@@ -370,14 +381,14 @@ The `github_api` example reads public repositories, so a fine-grained personal a
 Tasks are named `DLT_<PIPELINE>`, and `terraform output task_names` lists them in full. A task can be run by hand while it is switched off:
 
 ```sql
-EXECUTE TASK DEV_DLT.DLT_PLATFORM.DLT_GITHUB_API;
+EXECUTE TASK ADMIN_DB.DLT_DEV.DLT_GITHUB_API;
 ```
 
 The command returns before the run finishes. Check the outcome with:
 
 ```sql
 SELECT name, state, error_message, scheduled_time, completed_time
-FROM TABLE(DEV_DLT.INFORMATION_SCHEMA.TASK_HISTORY(TASK_NAME => 'DLT_GITHUB_API'))
+FROM TABLE(ADMIN_DB.INFORMATION_SCHEMA.TASK_HISTORY(TASK_NAME => 'DLT_GITHUB_API'))
 ORDER BY scheduled_time DESC;
 ```
 
@@ -388,13 +399,13 @@ A successful run ends its log with `Load package … is LOADED and contains no f
 The job is named after the task with `_JOB` added. To read its last 200 log lines:
 
 ```sql
-SELECT SYSTEM$GET_SERVICE_LOGS('DEV_DLT.DLT_PLATFORM.DLT_GITHUB_API_JOB', 0, 'runner', 200);
+SELECT SYSTEM$GET_SERVICE_LOGS('ADMIN_DB.DLT_DEV.DLT_GITHUB_API_JOB', 0, 'runner', 200);
 ```
 
 This works during a run and for a short time after it. Later, try the logs that Snowflake saved to the account's event table, which covers the last day by default:
 
 ```sql
-SELECT * FROM TABLE(DEV_DLT.DLT_PLATFORM.DLT_GITHUB_API_JOB!SPCS_GET_LOGS());
+SELECT * FROM TABLE(ADMIN_DB.DLT_DEV.DLT_GITHUB_API_JOB!SPCS_GET_LOGS());
 ```
 
 Each run replaces the previous job.
@@ -426,7 +437,7 @@ Add it to the `.tfvars` file as `extra_egress_hosts = ["<host>:443"]` and apply.
 
 - Renaming a pipeline file recreates its secrets as placeholders, so set them again before the next run. It also loses the load history, which dlt stores under the pipeline name. The next run starts from the beginning: `append` tables load every matching file again and end up with duplicate rows, and incremental API cursors return to their initial value.
 - Changing `dataset` also starts from the beginning, but in the new schema. The old tables stay as they are.
-- Deleting a pipeline can leave its last job behind. Remove it with `DROP SERVICE IF EXISTS DEV_DLT.DLT_PLATFORM.DLT_<PIPELINE>_JOB;`.
+- Deleting a pipeline can leave its last job behind. Remove it with `DROP SERVICE IF EXISTS ADMIN_DB.DLT_DEV.DLT_<PIPELINE>_JOB;`.
 - `terraform destroy` refuses to drop the database, because it holds the loaded data. To delete an environment and its data on purpose, first remove `prevent_destroy` from `snowflake_database.main` in `terraform/platform.tf`.
 - Terraform rejects an empty pipelines folder, since that usually means a wrong path. If it is intended, add an empty `.gitkeep` file.
 - All pipelines in an environment share one role. Code in one can use another's secrets and change its tables, so separate pipelines are not a security boundary.

@@ -75,17 +75,45 @@ variable "admin_role" {
 variable "create_database" {
   type        = bool
   default     = true
-  description = "Create the database. When false, set database_name to an existing one."
+  description = "Create the database for the loaded data, <name_prefix>_DLT. When false, set database_name to an existing one."
 }
 
 variable "database_name" {
   type        = string
   default     = null
-  description = "Existing database to use when create_database is false."
+  description = "Existing database for the loaded data, when create_database is false."
 
   validation {
     condition     = var.create_database || var.database_name != null
     error_message = "database_name is required when create_database is false."
+  }
+}
+
+variable "admin_database_name" {
+  type        = string
+  default     = "ADMIN_DB"
+  description = "Database that holds the platform schema: tasks, secrets, network rules and the image repository."
+
+  validation {
+    condition     = can(regex("^[A-Z][A-Z0-9_]*$", var.admin_database_name))
+    error_message = "admin_database_name must be upper case: letters, digits and underscores, starting with a letter."
+  }
+}
+
+variable "create_admin_database" {
+  type        = bool
+  default     = true
+  description = "Create admin_database_name. With two environments in one account, set this to false in all but one of them."
+}
+
+variable "platform_schema" {
+  type        = string
+  default     = "DLT"
+  description = "Schema in the admin database for this environment's platform objects. Use DLT with one environment per account, and DLT_<ENVIRONMENT> when environments share one."
+
+  validation {
+    condition     = can(regex("^[A-Z][A-Z0-9_]*$", var.platform_schema))
+    error_message = "platform_schema must be upper case: letters, digits and underscores, starting with a letter."
   }
 }
 
