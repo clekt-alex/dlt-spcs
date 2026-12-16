@@ -1,0 +1,3 @@
+-r requirements.txt
+pytest
+dlt[duckdb]==1.33.0

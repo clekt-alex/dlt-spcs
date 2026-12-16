@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+.dlt/
+.terraform/
+*.tfstate*
+*.tfvars
+!*.tfvars.example
+*.duckdb
+.pytest_cache/

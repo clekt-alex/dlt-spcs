@@ -1,0 +1,2 @@
+dlt[snowflake,s3,az]==1.33.0
+pandas==3.1.2
