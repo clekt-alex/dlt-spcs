@@ -73,6 +73,8 @@ Copy-Item environments/dev.tfvars.example environments/dev.tfvars
 
 Edit `environments/dev.tfvars`, which Git ignores. Choose `name_prefix` with care and don't change it after the first deployment: Terraform would recreate the secrets and the image repository, and their values and images would be lost. `image_tag` has no default and no image exists yet, so leave the placeholder `0000000`. A pipeline with `enabled: false` never tries to use it unless you run its task by hand.
 
+Before you set `github_repository`, create and restrict the GitHub environment `snowflake-image-dev`, as described in steps 1 and 2 of the [GitHub setup](#github-setup). Terraform creates a Snowflake user that trusts this environment by name. If it doesn't exist, GitHub creates it on first use without any protection, and anyone with write access could then log in from any branch.
+
 Set `github_repository` to the value this prints:
 
 ```powershell
@@ -113,7 +115,7 @@ terraform apply "-var-file=environments/dev.tfvars"
 
 ### 4. Build and push the image
 
-Do the [GitHub setup](#github-setup), then run the workflow from `main`. The workflow file must already be merged there.
+Finish the [GitHub setup](#github-setup), then run the workflow from `main`. The workflow file must already be merged there.
 
 ```powershell
 gh workflow run image.yml --ref main -f environment=dev
@@ -141,18 +143,20 @@ terraform apply "-var-file=environments/dev.tfvars"
 
 ### Adding a second environment
 
-For `prod`, say, create the folder `pipelines/prod` with its pipeline files and a GitHub environment `snowflake-image-prod` with its own two secrets. Then follow the steps above with a new workspace `prod` and a file `environments/prod.tfvars`, which needs its own `environment` and `name_prefix`. The targeted apply in step 2 is needed again. Each environment has its own image repository, so run the workflow with `-f environment=prod` too. To deploy it from GitHub as well, repeat [that section](#deploying-from-github) with `snowflake-terraform-prod`, and start `deploy.yml` with `-f environment=prod`: merges deploy only `dev`.
+For `prod`, say, create the folder `pipelines/prod` with its pipeline files and a GitHub environment `snowflake-image-prod`, restricted to `main`, with its own two secrets. Then follow the steps above with a new workspace `prod` and a file `environments/prod.tfvars`, which needs its own `environment` and `name_prefix`. The targeted apply in step 2 is needed again. Each environment has its own image repository, so run the workflow with `-f environment=prod` too. To deploy it from GitHub as well, repeat [that section](#deploying-from-github) with `snowflake-terraform-prod`, and start `deploy.yml` with `-f environment=prod`: merges deploy only `dev`.
+
+Environments can share a Snowflake account, with a different `name_prefix` each, or use different accounts, since each `.tfvars` file and GitHub environment holds its own account. Sharing one doesn't isolate them: the deploy login of either is an admin of the whole account.
 
 ## GitHub setup
 
-This covers the image push. Running Terraform from GitHub is [separate and optional](#deploying-from-github).
+This covers the image push. Do steps 1 and 2 before Terraform creates the Snowflake user, and step 3 after the first deployment. Running Terraform from GitHub is [separate and optional](#deploying-from-github).
 
 The push uses GitHub's short-lived OIDC token. No Snowflake key or password is stored in GitHub.
 
 Protect `main` before you enable pushes or deployments: under Settings > Rules > Rulesets, require a pull request and passing checks. Whatever reaches `main` is built, pushed and, if you enable it, deployed. `terraform` and `image` run only when their files change, and a required check that never starts blocks the merge, so make a check required only if it runs on every pull request you expect.
 
 1. Under Settings > Environments, create an environment named `snowflake-image-<environment>` after the Terraform `environment`, here `snowflake-image-dev`.
-2. In that environment, under "Deployment branches and tags", choose selected branches and allow only `main`.
+2. In that environment, under "Deployment branches and tags", choose selected branches and allow only `main`. Never delete or rename the environment while its Snowflake user exists, because GitHub would recreate it without this rule.
 3. From the `terraform` folder, add two environment secrets and one repository variable:
 
 ```powershell
@@ -177,11 +181,11 @@ State is kept on a branch called `terraform-state`, one encrypted file per envir
 
 ### Enabling it
 
-The first deployment stays manual, because it creates the user that the workflow logs in as. Finish the steps above, then continue from the `terraform` folder with the `dev` workspace selected.
+The first deployment stays manual, because it creates the user that the workflow logs in as. Finish the steps above, then continue from the `terraform` folder with the `dev` workspace selected. Keep the order of the first two steps: the user has admin rights, and only the environment's rules decide who can log in as it.
 
-1. Add `github_deploy = true` to `environments/dev.tfvars` and apply. `github_repository` must be set. This creates the service user `DEV_DLT_DEPLOY` with your `admin_role`.
-2. Under Settings > Environments, create `snowflake-terraform-dev`. Allow only the `main` branch and add yourself or a colleague under "Required reviewers". If you are the only reviewer, leave "Prevent self-review" off.
-3. Create a key. Save it in a password manager before going on.
+1. Under Settings > Environments, create `snowflake-terraform-dev`. Allow only the `main` branch and add yourself or a colleague under "Required reviewers". If you are the only reviewer, leave "Prevent self-review" off. Repository admins can skip the approval by default, which can be turned off in the environment's settings.
+2. Add `github_deploy = true` to `environments/dev.tfvars` and apply. `github_repository` must be set. This creates the service user `DEV_DLT_DEPLOY` with your `admin_role`. From now on, never delete or rename the GitHub environment while this user exists. GitHub would recreate it without protection, and anyone with write access could log in as that admin.
+3. Create a key, a separate one for each environment. Save it in a password manager before going on.
 
 ```powershell
 $env:TFSTATE_KEY = uv run --only-group tfstate ../scripts/tfstate.py new-key
@@ -203,13 +207,13 @@ gh variable set IMAGE_TAG --env snowflake-terraform-dev --body "<commit SHA of t
 gh variable set SNOWFLAKE_DEPLOY_ENABLED --body "true"
 ```
 
-The workflow replaces `user` and `image_tag` from the file with the deploy user and `IMAGE_TAG`. Everything else comes from `TFVARS`, so set that secret again whenever you change the file. To roll out a new image, change `IMAGE_TAG` and run `gh workflow run deploy.yml --ref main -f environment=dev`.
+The workflow replaces `user` and `image_tag` from the file with the deploy user and `IMAGE_TAG`. Everything else comes from `TFVARS`, so set that secret again whenever you change the file. Keep each list in the file on one line: GitHub masks every line of a secret, and a line with only `]` would blank out that character throughout the plan. To roll out a new image, change `IMAGE_TAG` and run `gh workflow run deploy.yml --ref main -f environment=dev`.
 
 ### Approving a run
 
-GitHub asks for approval twice, before the plan and before the apply, because both jobs use the same environment. The first approval lets the job log in to Snowflake and read. Open the log of the `plan` job before you give the second. When nothing has changed, there is no second request.
+GitHub asks for approval twice, before the plan and before the apply, because both jobs use the same environment. The first approval is the important one, because the plan job already logs in with full admin rights and runs whatever is on `main`. Before you give it, check the commit and everything merged since the last deployment. Before the second, read the plan in the log of the `plan` job. Reject it if it wants to create objects that should already exist, since that can mean it started from an old state. When nothing has changed, there is no second request.
 
-A waiting run blocks later ones for that environment. Reject it if you don't want it. Don't cancel an apply that is running, since Terraform may be stopped halfway through a change.
+A waiting run blocks later ones for that environment. Reject it if you don't want it. Don't cancel an apply that is running. Terraform is asked to stop and save its state, but GitHub allows it only about ten seconds. An apply that takes longer than 50 minutes is stopped the same way, with five minutes to finish.
 
 If an apply fails, the state is still stored. Fix the cause and start a new run; the old plan is refused once the state has changed.
 
@@ -225,13 +229,15 @@ uv run --only-group tfstate ../scripts/tfstate.py push --environment dev
 
 Keep `image_tag` in your file equal to `IMAGE_TAG`, or a local apply changes the image back. Switch `github_deploy` off only from your own machine: the workflow would be deleting the user it is logged in as.
 
-If the workflow couldn't store the state, it attaches it to the run, encrypted, as `unpushed-state`. Put it in place and push it:
+If the workflow couldn't store the state, it attaches it to the run, encrypted, as `unpushed-state`. Don't approve another run until you have put it in place and pushed it:
 
 ```powershell
 gh run download <run id> -n unpushed-state
-uv run --only-group tfstate ../scripts/tfstate.py decrypt dev.tfstate.enc terraform.tfstate.d/dev/terraform.tfstate
+uv run --only-group tfstate ../scripts/tfstate.py restore dev.tfstate.enc --environment dev
 uv run --only-group tfstate ../scripts/tfstate.py push --environment dev
 ```
+
+`restore` refuses to replace a local state that is newer or belongs to another deployment.
 
 ### Limits
 
@@ -239,6 +245,7 @@ uv run --only-group tfstate ../scripts/tfstate.py push --environment dev
 - In a public repository the plan and apply logs are public. The organization and account names are masked; role, database and pipeline names are not, and a Snowflake error message may show more.
 - Nothing locks the state against a local apply. If two people apply from the same state, the second push is refused and someone has to compare the two by hand.
 - Without the key, the stored state can't be read. Unless a local copy survives, every object has to be imported again.
+- Each stored file names its environment, so one environment's state is refused in another. An older state of the same environment, put back by someone with write access to the branch, would still be accepted.
 - The branch keeps old versions. Changing the key doesn't protect those, so a leaked key exposes them.
 - A Snowflake network policy that blocks GitHub's runners also blocks this workflow.
 

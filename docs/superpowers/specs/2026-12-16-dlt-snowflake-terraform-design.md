@@ -135,12 +135,12 @@ All pipelines share the loader role, so code running in one container could in p
 Optional, and off by default. `deploy.yml` plans after a merge to `main`, waits for approval and applies the saved plan. Pull requests never reach it.
 
 - **Login.** With `github_deploy = true`, Terraform creates one service user that trusts the `snowflake-terraform-<environment>` GitHub environment. Both jobs use it, so a required reviewer approves twice: before the plan and before the apply. The user holds the admin role in both jobs. A plan-only user with fewer rights was not attempted.
-- **State.** The `terraform-state` branch holds one Fernet-encrypted file per environment, because the repository is public. `scripts/tfstate.py` pulls and pushes it, never forces, and refuses a state with another lineage or an older serial. Terraform still sees an ordinary local file.
+- **State.** The `terraform-state` branch holds one Fernet-encrypted file per environment, because the repository is public. `scripts/tfstate.py` pulls and pushes it, never forces, and refuses a state with another environment's name, another lineage or an older serial. It retries a push once if only another environment changed in between. Terraform still sees an ordinary local file.
 - **Exact plan.** The plan travels between jobs as an encrypted artifact. Terraform rejects it if the state has changed since.
-- **Failure.** The state is pushed after a failed apply too. If that push fails, the encrypted state is kept as an artifact.
+- **Failure.** The state is pushed after a failed apply too. If that push fails, the encrypted state is kept as an artifact. `ci-terraform.sh` passes a cancel signal to Terraform and waits, and stops an apply after 50 minutes, so the stored state is not a snapshot of a running apply.
 - **Limits.** There is no lock against a local apply, and losing the key means losing the stored state. A shared backend with locking would remove both limits and should replace the branch once there is somewhere to host it.
 
-The OIDC login and the approval steps are unproven until the first live run.
+The OIDC login, the approval steps and cancelling an apply on GitHub are unproven until the first live run.
 
 ## First deployment
 

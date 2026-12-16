@@ -197,6 +197,101 @@ def test_push_refuses_to_replace_the_stored_state(one, two, remote, monkeypatch,
     assert tip(remote) == before
 
 
+def test_pull_rejects_another_environments_file(one, remote, monkeypatch):
+    one.write(make_state())
+    push(one, monkeypatch)
+    blob = git(remote, "rev-parse", f"{BRANCH}:dev.tfstate.enc")
+    entry = f"100644 blob {blob}\tprod.tfstate.enc\n".encode()
+    tree = subprocess.run(["git", "mktree"], cwd=remote, input=entry, check=True, capture_output=True).stdout.decode().strip()
+    commit = git(remote, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit-tree", tree, "-m", "swap")
+    git(remote, "update-ref", f"refs/heads/{BRANCH}", commit)
+    with pytest.raises(SystemExit, match="belongs to dev, not prod"):
+        one.run(monkeypatch, "pull", "--environment", "prod")
+    assert not (one.path / "terraform/terraform.tfstate.d/prod").exists()
+
+
+def race(monkeypatch, one, other):
+    """Run other() after one's checks and before its push."""
+    real = tfstate.git
+    raced = []
+
+    def racing_git(*args, **kwargs):
+        if args[0] == "push" and not raced:
+            raced.append(True)
+            other()
+            monkeypatch.chdir(one.path)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(tfstate, "git", racing_git)
+    return raced
+
+
+def test_push_is_retried_when_another_environment_was_pushed(one, two, remote, monkeypatch):
+    one.write(make_state(serial=1))
+    push(one, monkeypatch)
+    one.write(make_state(serial=2))
+    prod = two.path / "terraform/terraform.tfstate.d/prod/terraform.tfstate"
+    prod.parent.mkdir(parents=True)
+    prod.write_text(make_state(lineage="prod"))
+    raced = race(monkeypatch, one, lambda: two.run(monkeypatch, "push", "--environment", "prod"))
+    push(one, monkeypatch)
+    assert raced
+    assert git(remote, "ls-tree", "--name-only", BRANCH).split() == ["dev.tfstate.enc", "prod.tfstate.enc"]
+    pull(two, monkeypatch)
+    assert json.loads(two.state.read_text())["serial"] == 2
+
+
+def test_push_does_not_retry_over_a_newer_push_of_the_same_environment(one, two, remote, monkeypatch):
+    one.write(make_state(serial=1))
+    push(one, monkeypatch)
+    two.write(make_state(serial=2))
+    one.write(make_state(serial=3))  # higher, so the serial check alone would accept it
+    race(monkeypatch, one, lambda: push(two, monkeypatch))
+    with pytest.raises(SystemExit, match="not pushed"):
+        push(one, monkeypatch)
+    pull(two, monkeypatch)
+    assert json.loads(two.state.read_text())["serial"] == 2
+
+
+def encrypt_state(tmp_path, text, environment="dev"):
+    source, target = tmp_path / "plain", tmp_path / "rescued.enc"
+    source.write_text(text, encoding="utf-8")
+    tfstate.main(["encrypt", str(source), str(target), "--environment", environment])
+    return str(target)
+
+
+@pytest.mark.parametrize("local", [None, make_state(serial=4)])
+def test_restore(one, tmp_path, monkeypatch, local):
+    if local:
+        one.write(local)
+    rescued = encrypt_state(tmp_path, make_state(serial=5))
+    one.run(monkeypatch, "restore", rescued, "--environment", "dev")
+    assert one.state.read_text() == make_state(serial=5)
+
+
+@pytest.mark.parametrize(
+    "local, message",
+    [
+        (make_state(serial=6), "newer"),
+        (make_state(serial=5, changed=True), "same serial"),
+        (make_state(serial=1, lineage="bbb"), "lineage"),
+    ],
+)
+def test_restore_keeps_a_local_state_it_cannot_replace(one, tmp_path, monkeypatch, local, message):
+    one.write(local)
+    rescued = encrypt_state(tmp_path, make_state(serial=5))
+    with pytest.raises(SystemExit, match=message):
+        one.run(monkeypatch, "restore", rescued, "--environment", "dev")
+    assert one.state.read_text() == local
+
+
+def test_restore_rejects_another_environment(one, tmp_path, monkeypatch):
+    rescued = encrypt_state(tmp_path, make_state(), environment="prod")
+    with pytest.raises(SystemExit, match="belongs to prod, not dev"):
+        one.run(monkeypatch, "restore", rescued, "--environment", "dev")
+    assert not one.state.exists()
+
+
 @pytest.mark.parametrize("branch_exists", [True, False])
 def test_concurrent_push(one, two, remote, monkeypatch, branch_exists):
     if branch_exists:
@@ -205,21 +300,9 @@ def test_concurrent_push(one, two, remote, monkeypatch, branch_exists):
     one.write(make_state(serial=2))
     two.write(make_state(serial=3))
 
-    # The other user pushes after our checks and before our push.
-    real = tfstate.git
-    raced = []
-
-    def racing_git(*args, **kwargs):
-        if args[0] == "push" and not raced:
-            raced.append(True)
-            push(two, monkeypatch)
-            monkeypatch.chdir(one.path)
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(tfstate, "git", racing_git)
-    with pytest.raises(SystemExit, match="pushed"):
+    raced = race(monkeypatch, one, lambda: push(two, monkeypatch))
+    with pytest.raises(SystemExit, match="not pushed"):
         push(one, monkeypatch)
-    monkeypatch.setattr(tfstate, "git", real)
     assert raced
     assert json.loads(one.state.read_text())["serial"] == 2
     pull(one, monkeypatch)
@@ -268,14 +351,17 @@ def test_bad_environment_name(one, monkeypatch, name):
 def test_encrypt_and_decrypt_a_file(tmp_path, remote, monkeypatch):
     plan = tmp_path / "tfplan"
     plan.write_bytes(b"PK\x00\r\n\xff binary")
-    tfstate.main(["encrypt", str(plan), str(tmp_path / "p.enc")])
+    dev = ["--environment", "dev"]
+    tfstate.main(["encrypt", str(plan), str(tmp_path / "p.enc"), *dev])
     assert b"binary" not in (tmp_path / "p.enc").read_bytes()
-    tfstate.main(["decrypt", str(tmp_path / "p.enc"), str(tmp_path / "out")])
+    tfstate.main(["decrypt", str(tmp_path / "p.enc"), str(tmp_path / "out"), *dev])
     assert (tmp_path / "out").read_bytes() == plan.read_bytes()
+    with pytest.raises(SystemExit, match="belongs to dev, not prod"):
+        tfstate.main(["decrypt", str(tmp_path / "p.enc"), str(tmp_path / "out2"), "--environment", "prod"])
 
     monkeypatch.setenv("TFSTATE_KEY", Fernet.generate_key().decode())
     with pytest.raises(SystemExit, match="TFSTATE_KEY"):
-        tfstate.main(["decrypt", str(tmp_path / "p.enc"), str(tmp_path / "out2")])
+        tfstate.main(["decrypt", str(tmp_path / "p.enc"), str(tmp_path / "out2"), *dev])
     assert not (tmp_path / "out2").exists()
 
 

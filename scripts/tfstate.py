@@ -42,11 +42,19 @@ def fernet():
         raise SystemExit("TFSTATE_KEY is missing or is not a key made by new-key.") from None
 
 
-def decrypt(data):
+def encrypt(environment, data):
+    """Encrypt data with the environment's name in front, which decrypt() checks."""
+    return fernet().encrypt(environment.encode() + b"\n" + data)
+
+
+def decrypt(environment, data):
     try:
-        return fernet().decrypt(data)
+        owner, _, data = fernet().decrypt(data).partition(b"\n")
     except InvalidToken:
         raise SystemExit("Cannot decrypt: TFSTATE_KEY is the wrong key, or the file is damaged.") from None
+    if owner != environment.encode():
+        raise SystemExit(f"The encrypted file belongs to {owner[:40].decode(errors='replace')}, not {environment}.")
+    return data
 
 
 def parse(data, where):
@@ -89,27 +97,38 @@ def fetch(environment):
     name = f"{environment}.tfstate.enc"
     if not git("ls-tree", "--full-tree", commit, "--", name):
         return commit, None
-    return commit, decrypt(git("cat-file", "blob", f"{commit}:{name}"))
+    return commit, decrypt(environment, git("cat-file", "blob", f"{commit}:{name}"))
 
 
-def pull(environment):
+def replace_local(environment, data, source):
+    """Write data to the local state file unless that would lose something."""
     path = local_path(environment)
-    commit, stored = fetch(environment)
-    if commit is None:
-        raise SystemExit(f"There is no {BRANCH} branch on {REMOTE}. Run push where the state is now.")
-    if stored is None:
-        raise SystemExit(f"The {BRANCH} branch has no {environment}.tfstate.enc. Run push where the state is now.")
-    theirs = parse(stored, "The stored state")
+    theirs = parse(data, source)
     if path.exists():
         ours = parse(path.read_bytes(), path)
         if ours["lineage"] != theirs["lineage"]:
             raise SystemExit(f"{path} has another lineage: it belongs to a different deployment. Nothing was changed.")
         if ours["serial"] > theirs["serial"]:
-            raise SystemExit(f"{path} is newer than the stored state. Push it, or move it away to discard it.")
+            raise SystemExit(f"{path} is newer than {source}. Push it, or move it away to discard it.")
         if ours["serial"] == theirs["serial"] and ours != theirs:
-            raise SystemExit(f"{path} differs from the stored state at the same serial. Compare them before moving it.")
-    write(path, stored)
-    print(f"Pulled {environment} state, serial {theirs['serial']}.")
+            raise SystemExit(f"{path} differs from {source} at the same serial. Compare them before moving it.")
+    write(path, data)
+    return theirs["serial"]
+
+
+def pull(environment):
+    commit, stored = fetch(environment)
+    if commit is None:
+        raise SystemExit(f"There is no {BRANCH} branch on {REMOTE}. Run push where the state is now.")
+    if stored is None:
+        raise SystemExit(f"The {BRANCH} branch has no {environment}.tfstate.enc. Run push where the state is now.")
+    serial = replace_local(environment, stored, "the stored state")
+    print(f"Pulled {environment} state, serial {serial}.")
+
+
+def restore(environment, source):
+    serial = replace_local(environment, decrypt(environment, source.read_bytes()), source)
+    print(f"Restored {environment} state, serial {serial}. Push it next.")
 
 
 def push(environment):
@@ -118,7 +137,7 @@ def push(environment):
         raise SystemExit(f"There is no state at {path}.")
     data = path.read_bytes()
     ours = parse(data, path)
-    encrypted = fernet().encrypt(data)
+    encrypted = encrypt(environment, data)
     commit, stored = fetch(environment)
     if stored is not None:
         theirs = parse(stored, "The stored state")
@@ -132,25 +151,37 @@ def push(environment):
             print(f"{environment} state is unchanged at serial {ours['serial']}.")
             return
 
+    message = f"{environment}: serial {ours['serial']}"
+    try:
+        try:
+            push_file(commit, f"{environment}.tfstate.enc", encrypted, message)
+        except SystemExit:
+            # Try once more, but only if the branch moved for another environment.
+            moved, now = fetch(environment)
+            if moved == commit or now != stored:
+                raise
+            push_file(moved, f"{environment}.tfstate.enc", encrypted, message)
+    except SystemExit as error:
+        raise SystemExit(
+            f"{error}\n\nThe state was not pushed; {path} still has it. If someone else pushed this environment "
+            "in between, two applies ran from one state: keep a copy of your file and compare both with "
+            "Snowflake. Otherwise run push again."
+        ) from None
+    print(f"Pushed {environment} state, serial {ours['serial']}.")
+
+
+def push_file(commit, name, data, message):
+    """Add or replace one file on top of commit, or in a new branch if that is None."""
     # Built from objects alone, so the working tree, index and branch stay as they are.
-    name = f"{environment}.tfstate.enc"
     entries = git("ls-tree", "--full-tree", commit).decode().splitlines() if commit else []
     entries = [entry for entry in entries if entry.split("\t", 1)[1] != name]
-    blob = git_id("hash-object", "-w", "--stdin", stdin=encrypted)
+    blob = git_id("hash-object", "-w", "--stdin", stdin=data)
     entries.append(f"100644 blob {blob}\t{name}")
     tree = git_id("mktree", stdin="".join(f"{entry}\n" for entry in entries).encode())
     parent = ["-p", commit] if commit else []
-    new = git_id("commit-tree", tree, *parent, "-m", f"{environment}: serial {ours['serial']}")
-    try:
-        # Not forced: Git rejects this if the branch moved since fetch().
-        git("push", "--quiet", REMOTE, f"{new}:{REF}")
-    except SystemExit as error:
-        raise SystemExit(
-            f"{error}\n\nThe state was not pushed; {path} still has it. If someone else pushed in between, "
-            "run push again: it succeeds if they changed another environment. If it then reports a conflict, "
-            "two applies ran from one state. Keep a copy of your file and compare both with Snowflake."
-        ) from None
-    print(f"Pushed {environment} state, serial {ours['serial']}.")
+    new = git_id("commit-tree", tree, *parent, "-m", message)
+    # Not forced: Git rejects this if the branch moved since fetch().
+    git("push", "--quiet", REMOTE, f"{new}:{REF}")
 
 
 def main(argv=None):
@@ -159,10 +190,14 @@ def main(argv=None):
     for name, text in (("pull", "fetch the stored state"), ("push", "store the local state")):
         command = commands.add_parser(name, help=text)
         command.add_argument("--environment", required=True, type=environment_name)
+    command = commands.add_parser("restore", help="put an encrypted state file in place, with the same checks as pull")
+    command.add_argument("source", type=Path)
+    command.add_argument("--environment", required=True, type=environment_name)
     for name in ("encrypt", "decrypt"):
         command = commands.add_parser(name, help=f"{name} one file")
         command.add_argument("source", type=Path)
         command.add_argument("target", type=Path)
+        command.add_argument("--environment", required=True, type=environment_name)
     commands.add_parser("new-key", help="print a new TFSTATE_KEY")
     args = parser.parse_args(argv)
 
@@ -170,10 +205,12 @@ def main(argv=None):
         pull(args.environment)
     elif args.command == "push":
         push(args.environment)
+    elif args.command == "restore":
+        restore(args.environment, args.source)
     elif args.command == "encrypt":
-        write(args.target, fernet().encrypt(args.source.read_bytes()))
+        write(args.target, encrypt(args.environment, args.source.read_bytes()))
     elif args.command == "decrypt":
-        write(args.target, decrypt(args.source.read_bytes()))
+        write(args.target, decrypt(args.environment, args.source.read_bytes()))
     else:
         print(Fernet.generate_key().decode())
 
