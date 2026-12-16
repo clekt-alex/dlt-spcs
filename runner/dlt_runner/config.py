@@ -2,11 +2,12 @@
 import json
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 PLACEHOLDER = "REPLACE_ME"
 
 _REF = re.compile(r"\$\{([a-z0-9_]+)\}")
+_NAME = re.compile(r"[a-z0-9_]+")
 _KEYS = ("name", "type", "dataset", "source", "secrets")
 
 
@@ -15,8 +16,8 @@ class PipelineConfig:
     name: str
     type: str
     dataset: str
-    source: dict
-    secrets: dict[str, str]
+    source: dict = field(repr=False)
+    secrets: dict[str, str] = field(repr=False)
 
 
 def _substitute(value, secrets: Mapping[str, str]):
@@ -49,10 +50,17 @@ def load_config(env: Mapping[str, str]) -> PipelineConfig:
     missing = [k for k in _KEYS if k not in cfg]
     if missing:
         raise ValueError(f"PIPELINE_CONFIG is missing keys: {', '.join(missing)}")
+    for key in ("name", "type", "dataset"):
+        if not isinstance(cfg[key], str) or not cfg[key]:
+            raise ValueError(f"PIPELINE_CONFIG '{key}' must be a non-empty string")
     if not isinstance(cfg["source"], dict):
         raise ValueError("PIPELINE_CONFIG 'source' must be an object")
     if not isinstance(cfg["secrets"], list):
         raise ValueError("PIPELINE_CONFIG 'secrets' must be a list of names")
+
+    for name in cfg["secrets"]:
+        if not isinstance(name, str) or not _NAME.fullmatch(name):
+            raise ValueError(f"PIPELINE_CONFIG 'secrets' entry {name!r} must match [a-z0-9_]+")
 
     secrets: dict[str, str] = {}
     for name in cfg["secrets"]:

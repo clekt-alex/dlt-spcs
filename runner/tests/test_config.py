@@ -33,3 +33,58 @@ def test_unset_or_placeholder_secret_is_named(value):
 def test_missing_config():
     with pytest.raises(ValueError, match="PIPELINE_CONFIG"):
         load_config({})
+
+
+def raw(**overrides):
+    cfg = {"name": "p", "type": "api", "dataset": "d", "source": {}, "secrets": []}
+    cfg.update(overrides)
+    return {"PIPELINE_CONFIG": json.dumps(cfg)}
+
+
+def test_invalid_json():
+    with pytest.raises(ValueError, match="valid JSON"):
+        load_config({"PIPELINE_CONFIG": "{nope"})
+
+
+def test_non_object_config():
+    with pytest.raises(ValueError, match="JSON object"):
+        load_config({"PIPELINE_CONFIG": "[1]"})
+
+
+@pytest.mark.parametrize("key", ["name", "type", "dataset", "source", "secrets"])
+def test_missing_key_is_named(key):
+    cfg = json.loads(raw()["PIPELINE_CONFIG"])
+    del cfg[key]
+    with pytest.raises(ValueError, match=key):
+        load_config({"PIPELINE_CONFIG": json.dumps(cfg)})
+
+
+@pytest.mark.parametrize("overrides", [{"source": []}, {"source": "x"}, {"secrets": "tok"}, {"secrets": {}}])
+def test_wrong_types_for_source_and_secrets(overrides):
+    with pytest.raises(ValueError):
+        load_config(raw(**overrides))
+
+
+@pytest.mark.parametrize("bad", [1, None, "Tok", "a-b", "", "a b"])
+def test_bad_secret_name_is_rejected(bad):
+    with pytest.raises(ValueError, match="secrets"):
+        load_config(raw(secrets=[bad]))
+
+
+@pytest.mark.parametrize("key", ["name", "type", "dataset"])
+@pytest.mark.parametrize("bad", [1, None, ""])
+def test_name_type_dataset_must_be_nonempty_strings(key, bad):
+    with pytest.raises(ValueError, match=key):
+        load_config(raw(**{key: bad}))
+
+
+def test_repr_hides_secrets_and_source():
+    cfg = load_config(env({"t": "${tok}"}, ["tok"], SECRET_TOK="s3cret-value"))
+    assert "s3cret-value" not in repr(cfg)
+
+
+def test_error_does_not_leak_secret_value():
+    with pytest.raises(ValueError) as exc:
+        load_config(env({"t": "${other}"}, ["tok"], SECRET_TOK="s3cret-value"))
+    assert "other" in str(exc.value)
+    assert "s3cret-value" not in str(exc.value)
