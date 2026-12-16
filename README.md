@@ -237,13 +237,13 @@ uv run --only-group tfstate ../scripts/tfstate.py restore dev.tfstate.enc --envi
 uv run --only-group tfstate ../scripts/tfstate.py push --environment dev
 ```
 
-`restore` refuses to replace a local state that is newer or belongs to another deployment.
+`restore` refuses to replace a local state that is newer or belongs to another deployment, and `push` refuses if the stored state has changed since that run.
 
 ### Limits
 
 - The deploy user holds `admin_role`, which is `ACCOUNTADMIN` by default, in the plan job as well as the apply job. Anyone who can change `main` and get a run approved can do anything in the account. Snowflake checks only the repository and environment name, so the branch rule and the reviewers are what protect it.
 - In a public repository the plan and apply logs are public. The organization and account names are masked; role, database and pipeline names are not, and a Snowflake error message may show more.
-- Nothing locks the state against a local apply. If two people apply from the same state, the second push is refused and someone has to compare the two by hand.
+- Nothing locks the state against a local apply. If two people apply from the same state, the second push is refused, whatever its serial number, and someone has to compare the two by hand. `pull` and `push` note which stored file the local state came from in `terraform.tfstate.pulled`, next to the state. If that file is missing, `push` refuses too and says how to continue.
 - Without the key, the stored state can't be read. Unless a local copy survives, every object has to be imported again.
 - Each stored file names its environment, so one environment's state is refused in another. An older state of the same environment, put back by someone with write access to the branch, would still be accepted.
 - The branch keeps old versions. Changing the key doesn't protect those, so a leaked key exposes them.
@@ -355,7 +355,7 @@ FROM TABLE(FLATTEN(INPUT => PARSE_JSON(SYSTEM$ALLOWLIST())))
 WHERE value:type::STRING = 'STAGE';
 ```
 
-Add it to the `.tfvars` file as `extra_egress_hosts = ["<host>:443"]` and apply. Don't put it in a pipeline file, which may be public. Plans then hide the host lists of all network rules, but Terraform can still print the host from Snowflake's own description of a rule when that rule changes later. In a public repository, apply such a change from your own machine.
+Add it to the `.tfvars` file as `extra_egress_hosts = ["<host>:443"]` and apply. Don't put it in a pipeline file, which may be public. Plans then hide the host lists of all network rules, and the deploy workflow masks these hosts in its logs.
 
 ## Things to know
 
@@ -380,8 +380,6 @@ uv run pytest
 
 Terraform tests use a mocked provider and need no Snowflake login. They also validate the files in `pipelines/dev`. GitHub runs them on pull requests that change `terraform/`, `pipelines/` or `scripts/`.
 
-Each pull request gets one comment, updated on every run, with the result of each Terraform check, the script tests, and the image tests and build. It doesn't include a Snowflake plan, because only `main` may log in to Snowflake. Pull requests from forks and Dependabot get no comment.
-
 ```powershell
 cd terraform
 $env:TF_WORKSPACE = "default"
@@ -391,3 +389,5 @@ Remove-Item Env:TF_WORKSPACE
 ```
 
 The tests expect the `default` workspace and fail while `dev` is selected. `TF_WORKSPACE` overrides the selection for every Terraform command, including `plan` and `apply`, so don't skip the last line.
+
+Each pull request gets one comment, updated on every run, with the result of each Terraform check, the script tests, and the image tests and build. It doesn't include a Snowflake plan, because only `main` may log in to Snowflake. Pull requests from forks and Dependabot get no comment.

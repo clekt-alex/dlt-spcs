@@ -79,6 +79,16 @@ jobs:
               echo "::add-mask::${form//_/-}"
             done
           done
+          # The provider prints each rule's hosts again in an output that isn't marked sensitive.
+          hosts=$(awk '/^[[:space:]]*extra_egress_hosts[[:space:]]*=/ { on = 1 } on { sub(/#.*/, ""); print } on && /\]/ { exit }' <<< "$TFVARS")
+          while IFS= read -r host; do
+            host="${host//\"/}"
+            host="${host#\*.}"
+            host="${host%%:*}"
+            if [ -n "$host" ]; then
+              echo "::add-mask::$host"
+            fi
+          done < <(grep -oE '"[^"]*"' <<< "$hosts")
 
       - &pull
         name: Pull state
@@ -180,8 +190,8 @@ jobs:
         env:
           TFSTATE_KEY: ${{ secrets.TFSTATE_KEY }}
         run: |
-          uv run --locked --only-group tfstate ../scripts/tfstate.py encrypt --environment "$TF_WORKSPACE" \
-            "terraform.tfstate.d/$TF_WORKSPACE/terraform.tfstate" "$RUNNER_TEMP/$TF_WORKSPACE.tfstate.enc"
+          uv run --locked --only-group tfstate ../scripts/tfstate.py rescue --environment "$TF_WORKSPACE" \
+            "$RUNNER_TEMP/$TF_WORKSPACE.tfstate.enc"
           echo "::error::The state was not pushed. Download the unpushed-state artifact and see the README."
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

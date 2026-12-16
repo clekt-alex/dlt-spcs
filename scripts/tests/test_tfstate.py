@@ -1,6 +1,7 @@
 import json
 import os
 import subprocess
+from pathlib import Path
 
 import pytest
 import tfstate
@@ -190,6 +191,7 @@ def test_pull_keeps_a_local_state_it_cannot_replace(one, two, monkeypatch, local
 def test_push_refuses_to_replace_the_stored_state(one, two, remote, monkeypatch, local, message):
     one.write(make_state(serial=5))
     push(one, monkeypatch)
+    pull(two, monkeypatch)
     before = tip(remote)
     two.write(local)
     with pytest.raises(SystemExit, match=message):
@@ -208,6 +210,99 @@ def test_pull_rejects_another_environments_file(one, remote, monkeypatch):
     with pytest.raises(SystemExit, match="belongs to dev, not prod"):
         one.run(monkeypatch, "pull", "--environment", "prod")
     assert not (one.path / "terraform/terraform.tfstate.d/prod").exists()
+
+
+def test_push_refuses_when_someone_else_pushed_since_the_pull(one, two, remote, monkeypatch):
+    one.write(make_state(serial=5))
+    push(one, monkeypatch)
+    pull(two, monkeypatch)
+    one.write(make_state(serial=7))
+    push(one, monkeypatch)
+    before = tip(remote)
+    two.write(make_state(serial=9))  # higher, so the serial alone doesn't show the conflict
+    with pytest.raises(SystemExit, match="changed since"):
+        push(two, monkeypatch)
+    assert tip(remote) == before
+    assert json.loads(two.state.read_text())["serial"] == 9
+
+
+def test_push_needs_a_record_when_a_state_is_stored(one, two, remote, monkeypatch):
+    one.write(make_state(serial=5))
+    push(one, monkeypatch)
+    before = tip(remote)
+    two.write(make_state(serial=9))
+    with pytest.raises(SystemExit, match="no record"):
+        push(two, monkeypatch)
+    assert tip(remote) == before
+
+
+def test_an_unchanged_push_restores_a_lost_record(one, monkeypatch):
+    one.write(make_state(serial=5))
+    push(one, monkeypatch)
+    record = one.state.with_name("terraform.tfstate.pulled")
+    record.unlink()
+    push(one, monkeypatch)
+    one.write(make_state(serial=6))
+    push(one, monkeypatch)
+
+
+def test_failed_push_keeps_the_record(one, two, monkeypatch):
+    one.write(make_state(serial=5))
+    push(one, monkeypatch)
+    record = one.state.with_name("terraform.tfstate.pulled")
+    before = record.read_text()
+    one.write(make_state(serial=4))
+    with pytest.raises(SystemExit, match="older"):
+        push(one, monkeypatch)
+    assert record.read_text() == before
+
+
+def test_a_refused_pull_keeps_the_record(one, two, monkeypatch):
+    one.write(make_state(serial=5))
+    push(one, monkeypatch)
+    pull(two, monkeypatch)
+    one.write(make_state(serial=7))
+    push(one, monkeypatch)
+    two.write(make_state(serial=9))
+    with pytest.raises(SystemExit, match="newer"):
+        pull(two, monkeypatch)
+    with pytest.raises(SystemExit, match="changed since"):
+        push(two, monkeypatch)
+
+
+def test_record_is_ignored_by_git_and_holds_only_an_id(one, remote, monkeypatch):
+    one.write(make_state())
+    push(one, monkeypatch)
+    record = one.state.with_name("terraform.tfstate.pulled")
+    assert record.read_text().strip() == git(remote, "rev-parse", f"{BRANCH}:dev.tfstate.enc")
+    repository = Path(__file__).parents[2]
+    relative = record.relative_to(one.path).as_posix()
+    assert subprocess.run(["git", "check-ignore", "-q", relative], cwd=repository).returncode == 0
+
+
+@pytest.mark.parametrize("pulled_before", [True, False])
+@pytest.mark.parametrize("changed_since", [True, False])
+def test_rescued_state_is_pushed_only_if_nothing_changed(one, two, remote, tmp_path, monkeypatch, changed_since, pulled_before):
+    """one is the workflow run whose push failed, two is the user's machine."""
+    one.write(make_state(serial=5))
+    push(one, monkeypatch)
+    one.write(make_state(serial=9))
+    rescued = str(tmp_path / "rescued.enc")
+    one.run(monkeypatch, "rescue", rescued, "--environment", "dev")
+    if changed_since:
+        other = Clone(tmp_path / "other", remote)
+        pull(other, monkeypatch)
+        other.write(make_state(serial=7))
+        push(other, monkeypatch)
+    if pulled_before:
+        pull(two, monkeypatch)
+    two.run(monkeypatch, "restore", rescued, "--environment", "dev")
+    if changed_since:
+        with pytest.raises(SystemExit, match="changed since"):
+            push(two, monkeypatch)
+    else:
+        push(two, monkeypatch)
+        assert pull(one, monkeypatch) is None
 
 
 def race(monkeypatch, one, other):
@@ -244,6 +339,7 @@ def test_push_is_retried_when_another_environment_was_pushed(one, two, remote, m
 def test_push_does_not_retry_over_a_newer_push_of_the_same_environment(one, two, remote, monkeypatch):
     one.write(make_state(serial=1))
     push(one, monkeypatch)
+    pull(two, monkeypatch)
     two.write(make_state(serial=2))
     one.write(make_state(serial=3))  # higher, so the serial check alone would accept it
     race(monkeypatch, one, lambda: push(two, monkeypatch))
@@ -254,9 +350,8 @@ def test_push_does_not_retry_over_a_newer_push_of_the_same_environment(one, two,
 
 
 def encrypt_state(tmp_path, text, environment="dev"):
-    source, target = tmp_path / "plain", tmp_path / "rescued.enc"
-    source.write_text(text, encoding="utf-8")
-    tfstate.main(["encrypt", str(source), str(target), "--environment", environment])
+    target = tmp_path / "rescued.enc"
+    target.write_bytes(tfstate.encrypt(environment, b"0123abc\n" + text.encode()))
     return str(target)
 
 
@@ -297,6 +392,7 @@ def test_concurrent_push(one, two, remote, monkeypatch, branch_exists):
     if branch_exists:
         one.write(make_state(serial=1))
         push(one, monkeypatch)
+        pull(two, monkeypatch)
     one.write(make_state(serial=2))
     two.write(make_state(serial=3))
 
