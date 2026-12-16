@@ -101,7 +101,8 @@ jobs:
       && vars.SNOWFLAKE_PUSH_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # The Snowflake user trusts repo:clekt-alex/dlt-spcs:environment:<environment>.
+    # The Snowflake user trusts repo:<github_repository>:environment:<environment>, where
+    # github_repository is the Terraform variable: owner/name or owner@<id>/name@<id>.
     environment: ${{ inputs.environment || 'dev' }}
     permissions:
       contents: read

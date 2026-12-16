@@ -17,7 +17,14 @@ Tested with local data and a mocked Snowflake provider. It has not yet run again
 - [uv](https://docs.astral.sh/uv/), for the Python tests. Docker is not needed locally.
 - A Snowflake user with `ACCOUNTADMIN`, or an equivalent role named in the `admin_role` variable.
 - A Snowflake account that allows external access integrations. Trial accounts don't by default; Snowflake has to enable them.
-- Admin rights on the GitHub repository, to create the environment and its secrets. The commands below also use the [GitHub CLI](https://cli.github.com/).
+- Admin rights on the GitHub repository, to create the environment and its secrets.
+- The [GitHub CLI](https://cli.github.com/), used to clone the repository and in later steps:
+
+```powershell
+gh auth login
+gh repo clone <owner>/<repo>
+cd <repo>
+```
 
 ### Python on Windows ARM64
 
@@ -76,6 +83,15 @@ if ($prefix) { $prefix -replace '^repo:', '' } else { $repo }
 
 Repositories created after July 15, 2026 print `owner@<id>/name@<id>`, and older ones normally print `owner/name`. If GitHub returns no prefix, the command prints the plain name. Snowflake compares this value with GitHub's login token, so a mismatch makes the image push fail at login. Without `github_repository`, Terraform doesn't create the user that pushes the image.
 
+The other variables are optional:
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `reader_roles` | `[]` | Existing roles, such as an analyst role, that may read the loaded data. They get access to the database and to schemas, tables and views created after the grant, but not to a warehouse. |
+| `create_database` | `true` | Creates `<name_prefix>_DLT`. If `false`, set `database_name` to an existing database. |
+| `create_warehouse` | `true` | Creates the X-Small warehouse `<name_prefix>_DLT_WH`. If `false`, set `warehouse_name` to an existing one. |
+| `max_nodes` | `1` | Maximum nodes in the compute pool that runs the jobs. |
+
 Both example pipelines in `pipelines/dev` will be created too, switched off. Delete `sales_csv.yaml` if you don't want it.
 
 ### 2. Create the loader role
@@ -112,6 +128,20 @@ See [Secrets](#secrets) for the command. Every secret listed in a pipeline file 
 
 [Run the task by hand](#running-and-checking-a-pipeline) and check the result. Then set `enabled: true` in the pipeline file and apply again.
 
+### Coming back later
+
+In a new PowerShell session, set the [login variables](#snowflake-login-for-terraform) again and select the workspace before you apply:
+
+```powershell
+cd terraform
+terraform workspace select dev
+terraform apply "-var-file=environments/dev.tfvars"
+```
+
+### Adding a second environment
+
+For `prod`, say, create the folder `pipelines/prod` with its pipeline files and a GitHub environment `prod` with its own two secrets. Then follow the steps above with a new workspace `prod` and a file `environments/prod.tfvars`, which needs its own `environment` and `name_prefix`. The targeted apply in step 2 is needed again. Each environment has its own image repository, so run the workflow with `-f environment=prod` too.
+
 ## GitHub setup
 
 The push uses GitHub's short-lived OIDC token. No Snowflake key or password is stored in GitHub.
@@ -132,7 +162,7 @@ gh variable set SNOWFLAKE_PUSH_ENABLED --body "true"
 SELECT CURRENT_ORGANIZATION_NAME() || '-' || CURRENT_ACCOUNT_NAME();
 ```
 
-Pull requests build and test the image but never push it. A merge to `main` pushes to `dev`, and only if it changes `runner/`, `pyproject.toml`, `uv.lock`, `.dockerignore` or the workflow itself. Other commits have no image, so don't use their SHA as a tag. For another environment, or to build the current `main` regardless of what changed, start the workflow by hand.
+The workflow runs on its own only for changes to `runner/`, `pyproject.toml`, `uv.lock`, `.dockerignore` or the workflow file. Pull requests that touch these build and test the image but never push it; merging to `main` also pushes it to `dev`. Other commits have no image, so don't use their SHA as a tag. For another environment, or to build the current `main` regardless of what changed, start the workflow by hand.
 
 ## Adding a pipeline
 
@@ -160,7 +190,7 @@ See [`sales_csv.yaml`](pipelines/dev/sales_csv.yaml).
 | Setting | Meaning |
 | --- | --- |
 | `bucket_url` | `s3://`, `az://` or `abfss://` address |
-| `region_name` | S3 only. Set it, so that requests go to the regional host. |
+| `region_name` | S3 only. The bucket's region, which decides the egress host (see below). |
 | `azure_storage_account_name` | Azure only, required |
 | `files` | List of tables to load |
 
@@ -168,7 +198,7 @@ Each entry in `files` needs `table`, `glob` and a `write_disposition` of `append
 
 The secret names are fixed:
 
-- S3: `aws_access_key_id` and `aws_secret_access_key`. The egress host is `<bucket>.s3.<region>.amazonaws.com:443`.
+- S3: `aws_access_key_id` and `aws_secret_access_key`. The egress host is `<bucket>.s3.<region>.amazonaws.com:443`, except in `us-east-1`, where it is `<bucket>.s3.amazonaws.com:443`.
 - Azure: `azure_storage_account_key`. The egress host should be `<account>.blob.core.windows.net:443`; this comes from reading the client library, not from a test.
 
 ### api
@@ -230,7 +260,8 @@ Each run replaces the previous job.
 
 ## Things to know
 
-- Renaming a pipeline file recreates its secrets as placeholders. Set them again before the next run.
+- Renaming a pipeline file recreates its secrets as placeholders, so set them again before the next run. It also loses the load history, which dlt stores under the pipeline name. The next run starts from the beginning: `append` tables load every matching file again and end up with duplicate rows, and incremental API cursors return to their initial value.
+- Changing `dataset` also starts from the beginning, but in the new schema. The old tables stay as they are.
 - Deleting a pipeline can leave its last job behind. Remove it with `DROP SERVICE IF EXISTS DEV_DLT.DLT_PLATFORM.DLT_<PIPELINE>_JOB;`.
 - `terraform destroy` refuses to drop the database, because it holds the loaded data. To delete an environment and its data on purpose, first remove `prevent_destroy` from `snowflake_database.main` in `terraform/platform.tf`.
 - Terraform rejects an empty pipelines folder, since that usually means a wrong path. If it is intended, add an empty `.gitkeep` file.
@@ -252,6 +283,10 @@ Terraform tests use a mocked provider and need no Snowflake login. They also val
 
 ```powershell
 cd terraform
+$env:TF_WORKSPACE = "default"
 terraform init -backend=false
 terraform test
+Remove-Item Env:TF_WORKSPACE
 ```
+
+The tests expect the `default` workspace and fail while `dev` is selected. `TF_WORKSPACE` overrides the selection for every Terraform command, including `plan` and `apply`, so don't skip the last line.
