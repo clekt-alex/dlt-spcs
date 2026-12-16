@@ -21,6 +21,7 @@
 - Pipeline types are `csv`, `api` and `custom`. Oracle is out of scope.
 - `image_tag` has no default and rejects `latest`.
 - Never run `terraform apply` or push an image without the user's go-ahead. Merging to `main` pushes an image once the GitHub environment is configured.
+- GitHub Actions logs in to Snowflake and pushes images with OIDC only. Store no Snowflake key or password in GitHub.
 - The GitHub repository `clekt-alex/dlt-spcs` is public. Commit no account identifiers, real hosts, bucket names or personal email addresses.
 
 ## Review Focus
@@ -196,8 +197,9 @@ def test_custom_module_name_is_restricted(module):     # ValueError
 - [ ] **Step 2: Write the workflow.**
   - Triggers: `pull_request` and `push` to `main`, both limited to `runner/**`, `pyproject.toml`, `uv.lock`, `.dockerignore` and the workflow file, plus `workflow_dispatch` with an `environment` input (default `dev`).
   - Job `build`, with `contents: read` only: run the tests, create dummy `.dlt/secrets.toml` and `runner/.dlt/secrets.toml` files, build for `linux/amd64`, then assert that the container's user ID is not 0 and no `.dlt` folder exists under `/app`.
-  - Job `push`: needs `build`, runs only on `main` and never for pull requests, uses the GitHub environment, and adds `id-token: write`. It builds, sets up `snowflakedb/snowflake-actions` v3 with `use-oidc: true`, runs `snow spcs image-registry login -x`, then tags and pushes.
+  - Job `push`: needs `build`, runs only on `main` and never for pull requests, uses the GitHub environment, and adds `id-token: write`. It builds, sets up `snowflakedb/snowflake-actions` v3 with `use-oidc: true` and a pinned `cli-version`, runs `snow spcs image-registry login -x`, then tags and pushes.
   - Skip `push` while the repository variable `SNOWFLAKE_PUSH_ENABLED` is not `true`, so merging before Snowflake is set up does not fail.
+  - Set `persist-credentials: false` on every checkout.
   - Pin every action to a full commit SHA, with its version in a comment.
 - [ ] **Step 3: Commit** `feat: add runner image and build workflow`, push the branch and open a pull request. Expected: `build` passes and `push` is skipped.
 
@@ -296,7 +298,7 @@ RUNTIME__DLTHUB_TELEMETRY                          = "false"
 - [ ] **Step 4: Commit** `docs: add examples and deployment guide`.
 - [ ] **Step 5: Live check, only with the user's account and go-ahead.** Follow the README with `github_api` and confirm:
   - the targeted first apply works
-  - the workflow logs in to the image registry with OIDC and pushes. This combination was not confirmed in the documentation. If it fails, agree on key-pair authentication with the user before storing a key in GitHub.
+  - the workflow logs in to the image registry with OIDC and pushes. The CLI requests the registry token from the logged-in session, so the login method should not matter, but only a live run proves it. If it fails, debug the OIDC setup; do not switch to a stored key.
   - rows arrive, and a second run succeeds
   - a deliberately wrong token makes the task run show `FAILED` in `TASK_HISTORY`. If it shows success, add a job status check to the task SQL that raises an error.
 
