@@ -84,9 +84,12 @@ jobs:
           tfvars="$RUNNER_TEMP/plan.tfvars"
           printf '%s\n' "$TFVARS" > "$tfvars"
           prefix=$(sed -nE 's/^[[:space:]]*name_prefix[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$tfvars")
-          # Later options win: these replace the user and image_tag in the file.
+          # Later options win: these replace the user and image_tag in the file. Without
+          # IMAGE_TAG the tasks use the environment's tag, as in deploy.yml.
+          tag=()
+          if [ -n "$IMAGE_TAG" ]; then tag=(-var="image_tag=$IMAGE_TAG"); fi
           exec bash ../scripts/ci-terraform.sh plan -lock=false -out="$RUNNER_TEMP/tfplan" \
-            -var-file="$tfvars" -var="user=${prefix}_DLT_DEPLOY" -var="image_tag=$IMAGE_TAG"
+            -var-file="$tfvars" -var="user=${prefix}_DLT_DEPLOY" "${tag[@]}"
 
       # The JSON holds sensitive values in plain text, so only the script may see it.
       - name: Count the changes

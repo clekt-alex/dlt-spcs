@@ -79,6 +79,8 @@ def _redact_logs(env: Mapping[str, str]) -> None:
 
 def main() -> None:
     env = os.environ
+    # Tasks normally run the image under a moving tag, so name the commit it was built from.
+    print(f"dlt-runner built from commit {env.get('DLT_RUNNER_GIT_SHA') or 'unknown'}", file=sys.stderr)
     _redact_logs(env)
     try:
         run(env)

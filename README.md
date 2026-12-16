@@ -71,7 +71,7 @@ terraform workspace new dev
 Copy-Item environments/dev.tfvars.example environments/dev.tfvars
 ```
 
-Edit `environments/dev.tfvars`, which Git ignores. Choose `name_prefix` with care and don't change it after the first deployment: Terraform would recreate the secrets and the image repository, and their values and images would be lost. `image_tag` has no default and no image exists yet, so leave the placeholder `0000000`. A pipeline with `enabled: false` never tries to use it unless you run its task by hand.
+Edit `environments/dev.tfvars`, which Git ignores. Choose `name_prefix` with care and don't change it after the first deployment: Terraform would recreate the secrets and the image repository, and their values and images would be lost. Leave `image_tag` out: the tasks then use the image tagged with the environment's name, here `dev`. No image exists yet, but a pipeline with `enabled: false` never tries to use one unless you run its task by hand.
 
 Before you set `github_repository`, create and restrict the GitHub environment `snowflake-image-dev`, as described in steps 1 and 2 of the [GitHub setup](#github-setup). Terraform creates a Snowflake user that trusts this environment by name. If it doesn't exist, GitHub creates it on first use without any protection, and anyone with write access could then log in from any branch.
 
@@ -121,7 +121,7 @@ Finish the [GitHub setup](#github-setup), then run the workflow from `main`. The
 gh workflow run image.yml --ref main -f environment=dev
 ```
 
-The job summary shows `Pushed tag: dlt-runner:<commit SHA>`. Put the SHA in `image_tag` and repeat the apply from step 3.
+The job summary shows two tags: `dlt-runner:<commit SHA>` and `dlt-runner:dev`. The tasks use `dev`, so no apply is needed.
 
 ### 5. Set the secrets
 
@@ -171,7 +171,9 @@ gh variable set SNOWFLAKE_PUSH_ENABLED --body "true"
 SELECT CURRENT_ORGANIZATION_NAME() || '-' || CURRENT_ACCOUNT_NAME();
 ```
 
-The workflow runs on its own only for changes to `runner/`, `pyproject.toml`, `uv.lock`, `.dockerignore` or the workflow file. Pull requests that touch these build and test the image but never push it; merging to `main` also pushes it to `dev`. Other commits have no image, so don't use their SHA as a tag. For another environment, or to build the current `main` regardless of what changed, start the workflow by hand. Its `environment` input is the short name, such as `dev`.
+The workflow runs on its own only for changes to `runner/`, `pyproject.toml`, `uv.lock`, `.dockerignore` or the workflow file. Pull requests that touch these build and test the image but never push it; merging to `main` also pushes it to `dev`. The image is built and tested once, and that same image is pushed twice: under its commit SHA and under the environment's name. The tasks use the environment's tag, so the next task run after a push starts the new image without a Terraform apply, and its log begins with `dlt-runner built from commit <SHA>`. Other commits have no image, so don't use their SHA as a tag.
+
+To hold an environment on one image, set `image_tag` to that image's commit SHA and apply; pushes then no longer reach its tasks. Remove the setting and apply again to follow the environment's tag once more. To roll back without pinning, start the workflow by hand on the older commit's code, which moves the tag back. That each task run picks up the moved tag is expected but not yet confirmed against Snowflake, so check the commit in the first run's log after a push. For another environment, or to build the current `main` regardless of what changed, start the workflow by hand. Its `environment` input is the short name, such as `dev`.
 
 ## Deploying from GitHub
 
@@ -203,11 +205,10 @@ uv run --only-group tfstate ../scripts/tfstate.py push --environment dev
 ```powershell
 $env:TFSTATE_KEY | gh secret set TFSTATE_KEY --env snowflake-terraform-dev
 Get-Content -Raw environments/dev.tfvars | gh secret set TFVARS --env snowflake-terraform-dev
-gh variable set IMAGE_TAG --env snowflake-terraform-dev --body "<commit SHA of the image>"
 gh variable set SNOWFLAKE_DEPLOY_ENABLED --body "true"
 ```
 
-The workflow replaces `user` and `image_tag` from the file with the deploy user and `IMAGE_TAG`. Everything else comes from `TFVARS`, so set that secret again whenever you change the file. Keep each list in the file on one line: GitHub masks every line of a secret, and a line with only `]` would blank out that character throughout the plan. To roll out a new image, change `IMAGE_TAG` and run `gh workflow run deploy.yml --ref main -f environment=dev`.
+The workflow replaces `user` from the file with the deploy user. If the environment has an `IMAGE_TAG` variable, that replaces `image_tag` too and pins the image; leave it unset to follow the environment's tag. Everything else comes from `TFVARS`, so set that secret again whenever you change the file. Keep each list in the file on one line: GitHub masks every line of a secret, and a line with only `]` would blank out that character throughout the plan. A new image needs no deployment, unless `IMAGE_TAG` pins one.
 
 ### Approving a run
 
@@ -241,7 +242,7 @@ terraform apply "-var-file=environments/dev.tfvars"
 uv run --only-group tfstate ../scripts/tfstate.py push --environment dev
 ```
 
-Keep `image_tag` in your file equal to `IMAGE_TAG`, or a local apply changes the image back. Switch `github_deploy` off only from your own machine: the workflow would be deleting the user it is logged in as.
+If `IMAGE_TAG` is set, keep `image_tag` in your file equal to it, or a local apply changes the image back. Switch `github_deploy` off only from your own machine: the workflow would be deleting the user it is logged in as.
 
 If the workflow couldn't store the state, it attaches it to the run, encrypted, as `unpushed-state`. Don't approve another run until you have put it in place and pushed it:
 
@@ -315,7 +316,7 @@ def build(config, secrets):
     """config is the source section, secrets maps names to values; return a dlt source."""
 ```
 
-Custom code is part of the image, so a change needs a new image and a new `image_tag`. The code can read its secrets in plain text. Review it accordingly.
+Custom code is part of the image, so a change takes effect once the image workflow has pushed it. The code can read its secrets in plain text. Review it accordingly.
 
 ## Secrets
 

@@ -35,10 +35,11 @@ variable "name_prefix" {
 
 variable "image_tag" {
   type        = string
-  description = "Tag of the dlt-runner image, normally the commit SHA. There is no default so a rollout is always explicit."
+  default     = null
+  description = "Tag of the dlt-runner image. Unset, the tasks use the tag named after the environment, which every push from main moves. Set a commit SHA to pin an image."
 
   validation {
-    condition     = can(regex("^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$", var.image_tag)) && var.image_tag != "latest"
+    condition     = var.image_tag == null || (can(regex("^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$", var.image_tag)) && var.image_tag != "latest")
     error_message = "image_tag must be a valid image tag and must not be \"latest\"."
   }
 }

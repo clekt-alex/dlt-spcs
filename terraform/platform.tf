@@ -9,8 +9,12 @@ locals {
   ci_name          = "${var.name_prefix}_DLT_CI"
   deploy_user      = "${var.name_prefix}_DLT_DEPLOY" # deploy.yml builds the same name
 
+  # The image workflow pushes every image from main under its commit SHA and under the
+  # environment's name, so the tasks pick up each push unless image_tag pins a SHA.
+  image_tag = coalesce(var.image_tag, var.environment)
+
   # Path used in the service specification, lower case except for the tag.
-  image_path = "/${lower(local.database)}/${lower(local.platform_schema)}/${lower(local.image_repository)}/dlt-runner:${var.image_tag}"
+  image_path = "/${lower(local.database)}/${lower(local.platform_schema)}/${lower(local.image_repository)}/dlt-runner:${local.image_tag}"
 }
 
 # The database holds loaded data, so Terraform refuses to destroy it. Don't change

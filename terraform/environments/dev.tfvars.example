@@ -10,8 +10,9 @@ user              = "EXAMPLE_USER"
 environment = "dev"
 name_prefix = "DEV"
 
-# Commit SHA of the pushed image. "latest" is rejected.
-image_tag = "0000000"
+# Optional: pin the tasks to one image by its commit SHA. Unset, they use the "dev"
+# tag, which every image push from main moves. "latest" is rejected.
+# image_tag = "<commit SHA>"
 
 # Optional: allow this repository's "snowflake-image-dev" GitHub environment to push images.
 # Use the form in the repository's OIDC subject; the README shows how to print it.

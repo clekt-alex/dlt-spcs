@@ -109,6 +109,19 @@ run "existing_warehouse_needs_a_name" {
   expect_failures = [var.warehouse_name]
 }
 
+run "environment_tag_is_the_default" {
+  command = plan
+
+  variables {
+    image_tag = null
+  }
+
+  assert {
+    condition     = local.image_path == "/dev_dlt/dlt_platform/images/dlt-runner:default"
+    error_message = "image path: ${local.image_path}"
+  }
+}
+
 run "latest_tag_is_rejected" {
   command = plan
 
