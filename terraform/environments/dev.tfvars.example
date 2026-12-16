@@ -1,0 +1,20 @@
+# Copy to dev.tfvars (ignored by Git) and use with:
+#   terraform workspace select -or-create dev
+#   terraform apply -var-file=environments/dev.tfvars
+# Authentication secrets come from SNOWFLAKE_* environment variables, not here.
+
+organization_name = "example-org"
+account_name      = "example-acct"
+user              = "EXAMPLE_USER"
+
+environment = "dev"
+name_prefix = "DEV"
+
+# Commit SHA of the pushed image. "latest" is rejected.
+image_tag = "0000000"
+
+# Optional: allow this repository's "dev" GitHub environment to push images.
+# github_repository = "example-owner/example-repo"
+
+# Optional: existing roles that should read the loaded data.
+# reader_roles = ["ANALYST"]

@@ -1,0 +1,118 @@
+variable "organization_name" {
+  type        = string
+  description = "Snowflake organization name (the part before the dash in the account identifier)."
+}
+
+variable "account_name" {
+  type        = string
+  description = "Snowflake account name within the organization."
+}
+
+variable "user" {
+  type        = string
+  description = "Snowflake user that runs Terraform. Authentication secrets come from SNOWFLAKE_* environment variables."
+}
+
+variable "environment" {
+  type        = string
+  description = "Environment name. Must equal the Terraform workspace and names the pipelines folder."
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9_-]*$", var.environment))
+    error_message = "environment must start with a lower-case letter and contain only lower-case letters, digits, hyphens and underscores."
+  }
+}
+
+variable "name_prefix" {
+  type        = string
+  description = "Prefix for every object name, for example DEV gives DEV_DLT, DEV_DLT_WH and so on."
+
+  validation {
+    condition     = can(regex("^[A-Z][A-Z0-9_]*$", var.name_prefix))
+    error_message = "name_prefix must be upper case: letters, digits and underscores, starting with a letter."
+  }
+}
+
+variable "image_tag" {
+  type        = string
+  description = "Tag of the dlt-runner image, normally the commit SHA. There is no default so a rollout is always explicit."
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$", var.image_tag)) && var.image_tag != "latest"
+    error_message = "image_tag must be a valid image tag and must not be \"latest\"."
+  }
+}
+
+variable "github_repository" {
+  type        = string
+  default     = null
+  description = "GitHub repository (owner/name) allowed to push images through OIDC. When null, no CI user is created."
+
+  validation {
+    condition     = var.github_repository == null || can(regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", var.github_repository))
+    error_message = "github_repository must look like owner/name."
+  }
+}
+
+variable "admin_role" {
+  type        = string
+  default     = "ACCOUNTADMIN"
+  description = "Role used for account-level objects: compute pool, integrations and the EXECUTE TASK grant."
+}
+
+variable "create_database" {
+  type        = bool
+  default     = true
+  description = "Create the database. When false, set database_name to an existing one."
+}
+
+variable "database_name" {
+  type        = string
+  default     = null
+  description = "Existing database to use when create_database is false."
+
+  validation {
+    condition     = var.create_database || var.database_name != null
+    error_message = "database_name is required when create_database is false."
+  }
+}
+
+variable "create_warehouse" {
+  type        = bool
+  default     = true
+  description = "Create the warehouse. When false, set warehouse_name to an existing one."
+}
+
+variable "warehouse_name" {
+  type        = string
+  default     = null
+  description = "Existing warehouse to use when create_warehouse is false."
+
+  validation {
+    condition     = var.create_warehouse || var.warehouse_name != null
+    error_message = "warehouse_name is required when create_warehouse is false."
+  }
+}
+
+variable "max_nodes" {
+  type        = number
+  default     = 1
+  description = "Maximum nodes of the compute pool."
+
+  validation {
+    condition     = var.max_nodes >= 1 && var.max_nodes == floor(var.max_nodes)
+    error_message = "max_nodes must be a whole number of at least 1."
+  }
+}
+
+variable "reader_roles" {
+  type        = list(string)
+  default     = []
+  description = "Existing roles that get read access to the database, including future schemas, tables and views."
+}
+
+variable "pipelines_path" {
+  type        = string
+  default     = null
+  description = "Folder with the pipeline files. When null, ../pipelines/<environment>."
+}
