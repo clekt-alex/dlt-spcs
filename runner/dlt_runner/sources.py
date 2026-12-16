@@ -1,14 +1,19 @@
 """Build the dlt source for a pipeline config."""
+import importlib
+import re
 from typing import Any
 from urllib.parse import urlparse
 
 import dlt
 from dlt.common.configuration.specs import AwsCredentials, AzureCredentialsWithoutDefaults
+from dlt.common.exceptions import DictValidationException
 from dlt.sources.filesystem import filesystem, read_csv
+from dlt.sources.rest_api import rest_api_source
 
 from dlt_runner.config import PipelineConfig
 
 _DISPOSITIONS = ("append", "replace", "merge")
+_MODULE = re.compile(r"[a-z][a-z0-9_]*")
 
 
 def _require(mapping: dict, key: str, where: str) -> str:
@@ -92,7 +97,40 @@ def _csv_source(cfg: PipelineConfig) -> list:
     return resources
 
 
+def _api_source(cfg: PipelineConfig) -> Any:
+    try:
+        return rest_api_source(cfg.source)
+    except Exception as exc:
+        # dlt's messages echo the offending values, which may be substituted secrets.
+        detail = type(exc).__name__
+        if isinstance(exc, DictValidationException):
+            detail += f" at '{exc.path}'" + (f" field '{exc.field}'" if exc.field else "")
+        raise ValueError(f"invalid api source config ({detail})") from None
+
+
+def _custom_source(cfg: PipelineConfig) -> Any:
+    module = cfg.source.get("module")
+    if not isinstance(module, str) or not _MODULE.fullmatch(module):
+        raise ValueError("custom source 'module' must match [a-z][a-z0-9_]*")
+    qualified = f"custom.{module}"
+    try:
+        imported = importlib.import_module(qualified)
+    except ModuleNotFoundError as exc:
+        # Only the module itself being absent counts; a missing import inside it propagates.
+        if exc.name != qualified:
+            raise
+        raise ValueError(f"custom module '{module}' not found") from None
+    build = getattr(imported, "build", None)
+    if not callable(build):
+        raise ValueError(f"custom module '{module}' has no callable 'build'")
+    return build(cfg.source, cfg.secrets)
+
+
 def build_source(cfg: PipelineConfig) -> Any:
     if cfg.type == "csv":
         return _csv_source(cfg)
+    if cfg.type == "api":
+        return _api_source(cfg)
+    if cfg.type == "custom":
+        return _custom_source(cfg)
     raise ValueError(f"unknown pipeline type '{cfg.type}'")
