@@ -1,0 +1,7 @@
+type: custom
+schedule: "0 2 * * *"
+dataset: ""
+timeout_minutes: 0.5
+egress: ["https://api.example.com"]
+secrets: [Access-Token]
+source: { module: hello }
