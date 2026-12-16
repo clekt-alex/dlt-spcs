@@ -14,6 +14,10 @@ name_prefix = "DEV"
 image_tag = "0000000"
 
 # Optional: allow this repository's "dev" GitHub environment to push images.
+# Use the form in the repository's OIDC subject; the README shows how to print it.
+# With IDs (default for repositories created after July 15, 2026):
+# github_repository = "example-owner@1234567/example-repo@7654321"
+# Without IDs (older repositories):
 # github_repository = "example-owner/example-repo"
 
 # Optional: existing roles that should read the loaded data.

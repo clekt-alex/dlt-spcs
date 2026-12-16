@@ -46,11 +46,11 @@ variable "image_tag" {
 variable "github_repository" {
   type        = string
   default     = null
-  description = "GitHub repository (owner/name) allowed to push images through OIDC. When null, no CI user is created."
+  description = "GitHub repository allowed to push images through OIDC, as it appears in the token subject: owner@<id>/name@<id> when the repository uses immutable subjects (the default for those created after July 15, 2026), otherwise owner/name. To find it, run gh api repos/<owner>/<name>/actions/oidc/customization/sub and take sub_claim_prefix without the leading repo:. When null, no CI user is created."
 
   validation {
-    condition     = var.github_repository == null || can(regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", var.github_repository))
-    error_message = "github_repository must look like owner/name."
+    condition     = var.github_repository == null || can(regex("^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+|[A-Za-z0-9_.-]+@[0-9]+/[A-Za-z0-9_.-]+@[0-9]+)$", var.github_repository))
+    error_message = "github_repository must look like owner/name, or owner@<id>/name@<id> with both numeric IDs when the repository uses immutable subjects. Use sub_claim_prefix from: gh api repos/<owner>/<name>/actions/oidc/customization/sub, without the leading repo:."
   }
 }
 

@@ -185,6 +185,60 @@ run "ci_user_trusts_one_github_environment" {
   }
 }
 
+# GitHub's immutable subjects carry the owner and repository IDs.
+run "ci_user_trusts_an_immutable_subject" {
+  command = plan
+
+  variables {
+    github_repository = "example-owner@1234567/example-repo@7654321"
+  }
+
+  assert {
+    condition     = snowflake_service_user.ci[0].default_workload_identity[0].oidc[0].subject == "repo:example-owner@1234567/example-repo@7654321:environment:default"
+    error_message = "OIDC subject with IDs"
+  }
+}
+
+run "only_owner_id_is_rejected" {
+  command = plan
+
+  variables {
+    github_repository = "example-owner@1234567/example-repo"
+  }
+
+  expect_failures = [var.github_repository]
+}
+
+run "only_repository_id_is_rejected" {
+  command = plan
+
+  variables {
+    github_repository = "example-owner/example-repo@7654321"
+  }
+
+  expect_failures = [var.github_repository]
+}
+
+run "non_numeric_owner_id_is_rejected" {
+  command = plan
+
+  variables {
+    github_repository = "example-owner@abc/example-repo@7654321"
+  }
+
+  expect_failures = [var.github_repository]
+}
+
+run "non_numeric_repository_id_is_rejected" {
+  command = plan
+
+  variables {
+    github_repository = "example-owner@1234567/example-repo@abc"
+  }
+
+  expect_failures = [var.github_repository]
+}
+
 # Applies against the mock to check the outputs.
 run "outputs" {
   variables {

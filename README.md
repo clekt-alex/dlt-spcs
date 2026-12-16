@@ -11,16 +11,6 @@ Runs [dlt](https://dlthub.com/docs) pipelines inside Snowflake. Each pipeline is
 
 Tested with local data and a mocked Snowflake provider. It has not yet run against a real Snowflake account, S3 or Azure, so treat the deployment steps as unproven until someone has completed them once.
 
-### Known problem: image push from newer GitHub repositories
-
-The push to Snowflake is expected to fail at login. Repositories created after July 15, 2026, including `clekt-alex/dlt-spcs`, put numeric IDs in the subject of their OIDC token (`repo:owner@123/name@456:environment:dev`). Terraform creates the Snowflake user with the older form, `repo:owner/name:environment:dev`, and Snowflake needs the two to match. To see which form a repository uses:
-
-```powershell
-gh api repos/<owner>/<repo>/actions/oidc/customization/sub
-```
-
-If `use_immutable_subject` is `true`, the subject in `terraform/platform.tf` has to be fixed before step 4 of the deployment can succeed.
-
 ## Prerequisites
 
 - Terraform 1.14 or later.
@@ -74,7 +64,17 @@ terraform workspace new dev
 Copy-Item environments/dev.tfvars.example environments/dev.tfvars
 ```
 
-Edit `environments/dev.tfvars`, which Git ignores. Set `github_repository` to your `owner/name`, or Terraform won't create the user that pushes the image. `image_tag` has no default and no image exists yet, so leave the placeholder `0000000`. A pipeline with `enabled: false` never tries to use it unless you run its task by hand.
+Edit `environments/dev.tfvars`, which Git ignores. `image_tag` has no default and no image exists yet, so leave the placeholder `0000000`. A pipeline with `enabled: false` never tries to use it unless you run its task by hand.
+
+Set `github_repository` to the value this prints:
+
+```powershell
+$repo = "<owner>/<repo>"
+$prefix = (gh api "repos/$repo/actions/oidc/customization/sub" | ConvertFrom-Json).sub_claim_prefix
+if ($prefix) { $prefix -replace '^repo:', '' } else { $repo }
+```
+
+Repositories created after July 15, 2026 print `owner@<id>/name@<id>`, and older ones normally print `owner/name`. If GitHub returns no prefix, the command prints the plain name. Snowflake compares this value with GitHub's login token, so a mismatch makes the image push fail at login. Without `github_repository`, Terraform doesn't create the user that pushes the image.
 
 Both example pipelines in `pipelines/dev` will be created too, switched off. Delete `sales_csv.yaml` if you don't want it.
 
@@ -151,7 +151,7 @@ Create `pipelines/<environment>/<name>.yaml` and apply. The file name is the pip
 
 Unknown keys are rejected. Quote dates and times, and don't use two dollar signs in a row. Write `${name}` anywhere in `source` to insert the value of a listed secret when the job starts.
 
-This repository is public, and so are the host and bucket names in its pipeline files.
+Anyone who can read the repository can read the host and bucket names in its pipeline files. In a public repository, that is everyone.
 
 ### csv
 
