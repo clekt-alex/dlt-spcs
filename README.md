@@ -373,6 +373,8 @@ uv run pytest
 
 Terraform tests use a mocked provider and need no Snowflake login. They also validate the files in `pipelines/dev`. GitHub runs them on pull requests that change `terraform/`, `pipelines/` or `scripts/`.
 
+Each pull request gets one comment, updated on every run, with the result of each Terraform check, the script tests, and the image tests and build. It doesn't include a Snowflake plan, because only `main` may log in to Snowflake. Pull requests from forks and Dependabot get no comment.
+
 ```powershell
 cd terraform
 $env:TF_WORKSPACE = "default"

@@ -1,0 +1,91 @@
+name: pr-comment
+
+# Called by terraform.yml and image.yml. Both write to one comment on the pull request:
+# each replaces its own rows and keeps the other's if they are for the same commit.
+on:
+  workflow_call:
+    inputs:
+      workflow:
+        description: Name of the calling workflow, shown in the table
+        required: true
+        type: string
+      results:
+        description: "One check per line, as <name>: <outcome>"
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  comment:
+    # The token is read-only for pull requests from forks and from Dependabot.
+    if: >-
+      github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    # One writer at a time. The callers allow one run each per pull request, so at most
+    # two jobs meet here and GitHub never drops a waiting one.
+    concurrency:
+      group: pr-comment-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    steps:
+      - name: Update the comment
+        # A failure here must not change the result of the checks.
+        continue-on-error: true
+        timeout-minutes: 3
+        shell: bash # with pipefail, so a failed read can't lead to a second comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          WORKFLOW: ${{ inputs.workflow }}
+          RESULTS: ${{ inputs.results }}
+          MARKER: "<!-- dlt-spcs-checks -->"
+        run: |
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha)
+          if [ "$latest" != "$HEAD_SHA" ]; then
+            echo "The pull request has a newer commit; nothing to do."
+            exit 0
+          fi
+
+          new=""
+          while IFS= read -r line; do
+            [ -n "$line" ] || continue
+            case "${line##*: }" in
+              success) text="passed" ;;
+              failure) text="failed" ;;
+              skipped) text="not run, an earlier step failed" ;;
+              cancelled) text="stopped before it finished" ;;
+              *) text="no result" ;;
+            esac
+            new+="| $WORKFLOW | ${line%: *} | $text | [run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) <!-- $HEAD_SHA --> |"$'\n'
+          done <<< "$RESULTS"
+
+          id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments?per_page=100" --jq \
+            '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith(env.MARKER))) | .id' | sed -n 1p)
+          kept=""
+          if [ -n "$id" ]; then
+            kept=$(gh api "repos/$GITHUB_REPOSITORY/issues/comments/$id" --jq .body | tr -d '\r' |
+              awk -v own="| $WORKFLOW |" -v sha="<!-- $HEAD_SHA -->" 'index($0, sha) && index($0, own) != 1')
+          fi
+
+          {
+            echo "$MARKER"
+            echo "Checks for commit $HEAD_SHA"
+            echo
+            echo "| Workflow | Check | Result | Details |"
+            echo "| --- | --- | --- | --- |"
+            printf '%s%s\n' "$new" "$kept" | sed '/^$/d' | LC_ALL=C sort -s -t '|' -k 2,2
+            echo
+            echo "A workflow adds its rows when it finishes, and runs only if the pull request changes files it covers. This is not a Snowflake plan."
+          } > "$RUNNER_TEMP/comment.md"
+
+          if [ -n "$id" ]; then
+            gh api --silent -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F body=@"$RUNNER_TEMP/comment.md"
+          else
+            gh api --silent -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F body=@"$RUNNER_TEMP/comment.md"
+          fi

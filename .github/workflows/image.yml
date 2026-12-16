@@ -34,6 +34,12 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+    outputs:
+      tests: ${{ steps.tests.outcome }}
+      build: ${{ steps.build.outcome }}
+      contents: ${{ steps.contents.outcome }}
+      imports: ${{ steps.imports.outcome }}
+      start: ${{ steps.start.outcome }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,6 +50,7 @@ jobs:
           version: "0.13.16"
 
       - name: Run tests
+        id: tests
         run: uv run --locked pytest
 
       # Local secrets files must never reach the image; the build context should drop them.
@@ -57,9 +64,11 @@ jobs:
           done
 
       - name: Build image
+        id: build
         run: docker build --platform linux/amd64 -f runner/Dockerfile -t "$IMAGE_NAME:$GITHUB_SHA" .
 
       - name: Check the image runs as non-root and holds no .dlt folder or secrets
+        id: contents
         run: |
           uid=$(docker run --rm --entrypoint id "$IMAGE_NAME:$GITHUB_SHA" -u)
           if [ "$uid" = "0" ]; then
@@ -78,11 +87,13 @@ jobs:
           fi
 
       - name: Check dlt, dlt_runner and custom import
+        id: imports
         run: |
           docker run --rm --entrypoint python "$IMAGE_NAME:$GITHUB_SHA" -c \
             "import dlt, dlt_runner, custom; assert dlt.__version__ == '1.33.0', dlt.__version__"
 
       - name: Check the image starts and reports a missing PIPELINE_CONFIG
+        id: start
         run: |
           if output=$(docker run --rm "$IMAGE_NAME:$GITHUB_SHA" 2>&1); then
             echo "::error::container exited 0 without PIPELINE_CONFIG"
@@ -92,6 +103,22 @@ jobs:
             echo "::error::error output does not name PIPELINE_CONFIG"
             exit 1
           }
+
+  comment:
+    needs: build
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    permissions:
+      pull-requests: write
+    uses: ./.github/workflows/pr-comment.yml
+    with:
+      workflow: image
+      # A job that never started has no outputs, so its own result is shown.
+      results: |
+        Python tests: ${{ needs.build.outputs.tests || needs.build.result }}
+        Image build: ${{ needs.build.outputs.build || needs.build.result }}
+        Non-root user, no secrets: ${{ needs.build.outputs.contents || needs.build.result }}
+        Python imports: ${{ needs.build.outputs.imports || needs.build.result }}
+        Container start: ${{ needs.build.outputs.start || needs.build.result }}
 
   push:
     needs: build

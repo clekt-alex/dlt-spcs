@@ -158,6 +158,7 @@ The runner exits non-zero on any extract or load error. The build must confirm t
 
 - Runner: unit tests for config parsing, secret substitution and source construction, plus CSV and API runs into local DuckDB.
 - Terraform: `fmt`, `validate` and `terraform test` with a mocked provider, covering naming, invalid config and disabled pipelines.
+- Pull request comment: `terraform.yml` and `image.yml` call `pr-comment.yml`, which keeps one comment with the results of both. Jobs that write it wait for each other, so neither overwrites the other's rows. That job alone may write to pull requests, and it checks out no code.
 - State script: pytest against local Git repositories, including a concurrent push.
 - End to end: one API pipeline in a real Snowflake account, run by someone with access. The account must allow external access integrations, which should be checked first on a trial account.
 

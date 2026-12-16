@@ -7,6 +7,7 @@ on:
       - "pipelines/**"
       - "scripts/**"
       - ".github/workflows/terraform.yml"
+      - ".github/workflows/pr-comment.yml"
   push:
     branches: [main]
     paths: *paths
@@ -24,6 +25,11 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+    outputs:
+      format: ${{ steps.format.outcome }}
+      init: ${{ steps.init.outcome }}
+      validate: ${{ steps.validate.outcome }}
+      test: ${{ steps.test.outcome }}
     defaults:
       run:
         working-directory: terraform
@@ -37,10 +43,14 @@ jobs:
           terraform_version: "1.14.5"
           terraform_wrapper: false
 
-      - run: terraform fmt -check -diff -recursive
-      - run: terraform init -backend=false -lockfile=readonly -input=false
-      - run: terraform validate
-      - run: terraform test
+      - id: format
+        run: terraform fmt -check -diff -recursive
+      - id: init
+        run: terraform init -backend=false -lockfile=readonly -input=false
+      - id: validate
+        run: terraform validate
+      - id: test
+        run: terraform test
 
   scripts:
     runs-on: ubuntu-latest
@@ -57,3 +67,19 @@ jobs:
           version: "0.13.16"
 
       - run: uv run --locked pytest scripts/tests
+
+  comment:
+    needs: [check, scripts]
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    permissions:
+      pull-requests: write
+    uses: ./.github/workflows/pr-comment.yml
+    with:
+      workflow: terraform
+      # A job that never started has no outputs, so its own result is shown.
+      results: |
+        Terraform format: ${{ needs.check.outputs.format || needs.check.result }}
+        Terraform init: ${{ needs.check.outputs.init || needs.check.result }}
+        Terraform validate: ${{ needs.check.outputs.validate || needs.check.result }}
+        Terraform tests: ${{ needs.check.outputs.test || needs.check.result }}
+        Script tests: ${{ needs.scripts.result }}
