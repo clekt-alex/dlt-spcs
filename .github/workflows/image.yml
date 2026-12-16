@@ -20,12 +20,18 @@ on:
 
 permissions: {}
 
+# Never cancel a push that is in progress; PR runs can be superseded.
+concurrency:
+  group: image-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   IMAGE_NAME: dlt-runner
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -43,14 +49,17 @@ jobs:
       # Local secrets files must never reach the image; the build context should drop them.
       - name: Create dummy secrets files
         run: |
-          mkdir -p .dlt runner/.dlt
-          echo 'dummy = "x"' > .dlt/secrets.toml
-          echo 'dummy = "x"' > runner/.dlt/secrets.toml
+          # The Dockerfile copies only runner/dlt_runner and runner/custom, so plant files
+          # there too: only .dockerignore keeps them out of the build context.
+          for d in .dlt runner/.dlt runner/dlt_runner/.dlt runner/custom/.dlt; do
+            mkdir -p "$d"
+            echo 'dummy = "x"' > "$d/secrets.toml"
+          done
 
       - name: Build image
         run: docker build --platform linux/amd64 -f runner/Dockerfile -t "$IMAGE_NAME:$GITHUB_SHA" .
 
-      - name: Check the image runs as non-root and holds no .dlt folder
+      - name: Check the image runs as non-root and holds no .dlt folder or secrets
         run: |
           uid=$(docker run --rm --entrypoint id "$IMAGE_NAME:$GITHUB_SHA" -u)
           if [ "$uid" = "0" ]; then
@@ -58,14 +67,20 @@ jobs:
             exit 1
           fi
           # dlt ships a .dlt template inside site-packages, so skip /app/.venv.
-          found=$(docker run --rm --entrypoint find "$IMAGE_NAME:$GITHUB_SHA" /app -path /app/.venv -prune -o -name .dlt -print) || {
+          found=$(docker run --rm --entrypoint find "$IMAGE_NAME:$GITHUB_SHA" /app -path /app/.venv -prune -o \( -name .dlt -o -name secrets.toml \) -print) || {
             echo "::error::find failed"
             exit 1
           }
           if [ -n "$found" ]; then
-            echo "::error::a .dlt folder was copied into the image"
+            echo "::error::a .dlt folder or secrets.toml was copied into the image"
+            echo "$found"
             exit 1
           fi
+
+      - name: Check dlt, dlt_runner and custom import
+        run: |
+          docker run --rm --entrypoint python "$IMAGE_NAME:$GITHUB_SHA" -c \
+            "import dlt, dlt_runner, custom; assert dlt.__version__ == '1.33.0', dlt.__version__"
 
       - name: Check the image starts and reports a missing PIPELINE_CONFIG
         run: |
@@ -85,6 +100,7 @@ jobs:
       && github.ref == 'refs/heads/main'
       && vars.SNOWFLAKE_PUSH_ENABLED == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     # The Snowflake user trusts repo:clekt-alex/dlt-spcs:environment:<environment>.
     environment: ${{ inputs.environment || 'dev' }}
     permissions:
@@ -102,6 +118,20 @@ jobs:
         with:
           use-oidc: true
           cli-version: "3.36.0"
+
+      # Logs are public and GitHub masks only whole secret values, so mask the parts too.
+      - name: Mask registry host and account name
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          IMAGE_REPOSITORY_URL: ${{ secrets.IMAGE_REPOSITORY_URL }}
+        run: |
+          host="${IMAGE_REPOSITORY_URL%%/*}"
+          account="${SNOWFLAKE_ACCOUNT,,}"
+          for value in "$host" "$account" "${account//_/-}"; do
+            if [ -n "$value" ]; then
+              echo "::add-mask::$value"
+            fi
+          done
 
       - name: Log in to the Snowflake image registry
         env:
