@@ -1,0 +1,113 @@
+name: image
+
+on:
+  pull_request:
+    paths: &paths
+      - "runner/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".dockerignore"
+      - ".github/workflows/image.yml"
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: GitHub environment to push from (selects the Snowflake user and secrets)
+        default: dev
+        type: string
+
+permissions: {}
+
+env:
+  IMAGE_NAME: dlt-runner
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.16"
+
+      - name: Run tests
+        run: uv run --locked pytest
+
+      # Local secrets files must never reach the image; the build context should drop them.
+      - name: Create dummy secrets files
+        run: |
+          mkdir -p .dlt runner/.dlt
+          echo 'dummy = "x"' > .dlt/secrets.toml
+          echo 'dummy = "x"' > runner/.dlt/secrets.toml
+
+      - name: Build image
+        run: docker build --platform linux/amd64 -f runner/Dockerfile -t "$IMAGE_NAME:$GITHUB_SHA" .
+
+      - name: Check the image runs as non-root and holds no .dlt folder
+        run: |
+          uid=$(docker run --rm --entrypoint id "$IMAGE_NAME:$GITHUB_SHA" -u)
+          if [ "$uid" = "0" ]; then
+            echo "::error::image runs as root"
+            exit 1
+          fi
+          found=$(docker run --rm --entrypoint find "$IMAGE_NAME:$GITHUB_SHA" /app -name .dlt)
+          if [ -n "$found" ]; then
+            echo "::error::a .dlt folder was copied into the image"
+            exit 1
+          fi
+
+      - name: Check the image starts and reports a missing PIPELINE_CONFIG
+        run: |
+          if output=$(docker run --rm "$IMAGE_NAME:$GITHUB_SHA" 2>&1); then
+            echo "::error::container exited 0 without PIPELINE_CONFIG"
+            exit 1
+          fi
+          echo "$output" | grep -q "PIPELINE_CONFIG" || {
+            echo "::error::error output does not name PIPELINE_CONFIG"
+            exit 1
+          }
+
+  push:
+    needs: build
+    if: >-
+      github.event_name != 'pull_request'
+      && github.ref == 'refs/heads/main'
+      && vars.SNOWFLAKE_PUSH_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    # The Snowflake user trusts repo:clekt-alex/dlt-spcs:environment:<environment>.
+    environment: ${{ inputs.environment || 'dev' }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build image
+        run: docker build --platform linux/amd64 -f runner/Dockerfile -t "$IMAGE_NAME:$GITHUB_SHA" .
+
+      - uses: snowflakedb/snowflake-actions@39282d1b227a23e62b8bf4884d424eee3f64b123 # v3.5.3
+        with:
+          use-oidc: true
+          cli-version: "3.36.0"
+
+      - name: Log in to the Snowflake image registry
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+        run: snow spcs image-registry login -x
+
+      - name: Tag and push
+        env:
+          IMAGE_REPOSITORY_URL: ${{ secrets.IMAGE_REPOSITORY_URL }}
+        run: |
+          docker tag "$IMAGE_NAME:$GITHUB_SHA" "$IMAGE_REPOSITORY_URL/$IMAGE_NAME:$GITHUB_SHA"
+          docker push --quiet "$IMAGE_REPOSITORY_URL/$IMAGE_NAME:$GITHUB_SHA"
+          echo "Pushed tag: $IMAGE_NAME:$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
