@@ -1,4 +1,5 @@
 """Run the pipeline described by the environment: python -m dlt_runner."""
+import json
 import logging
 import os
 import sys
@@ -18,12 +19,14 @@ def run(env: Mapping[str, str]) -> None:
     cfg = load_config(env)
     pipeline = dlt.pipeline(
         pipeline_name=cfg.name,
-        destination=env.get("PIPELINE_DESTINATION", DEFAULT_DESTINATION),
+        destination=env.get("PIPELINE_DESTINATION") or DEFAULT_DESTINATION,
         dataset_name=cfg.dataset,
         progress="log",
     )
-    # dlt raises on failed load jobs by default, so a failed load exits non-zero.
-    print(pipeline.run(build_source(cfg)))
+    info = pipeline.run(build_source(cfg))
+    print(info)
+    # dlt's own raise is configurable (LOAD__RAISE_ON_FAILED_JOBS); a failed job must always fail the run.
+    info.raise_on_failed_jobs()
 
 
 def _secret_forms(env: Mapping[str, str]) -> list[str]:
@@ -31,7 +34,16 @@ def _secret_forms(env: Mapping[str, str]) -> list[str]:
     forms: set[str] = set()
     for key, value in env.items():
         if key.startswith("SECRET_") and value:
-            forms.update((value, quote(value, safe=""), quote_plus(value)))
+            forms.update(
+                (
+                    value,
+                    quote(value),
+                    quote(value, safe=""),
+                    quote_plus(value),
+                    json.dumps(value)[1:-1],
+                    repr(value)[1:-1],
+                )
+            )
     return sorted(forms, key=len, reverse=True)
 
 
@@ -42,12 +54,23 @@ def redact(text: str, env: Mapping[str, str]) -> str:
 
 
 def _redact_logs(env: Mapping[str, str]) -> None:
-    """dlt logs request params at DEBUG; redact every record whatever its handler."""
+    """Redact every log record whatever its handler: message, exception and stack."""
     make_record = logging.getLogRecordFactory()
 
     def factory(*args, **kwargs):
         record = make_record(*args, **kwargs)
-        record.msg = redact(record.getMessage(), env)
+        try:
+            record.msg = redact(record.getMessage(), env)
+            if record.exc_info and not record.exc_text:
+                # Formatters reuse a preset exc_text instead of rendering exc_info.
+                record.exc_text = redact("".join(traceback.format_exception(*record.exc_info)), env)
+            if record.stack_info:
+                record.stack_info = redact(record.stack_info, env)
+        except Exception:
+            # Never emit unredacted arguments, and never break the run over a log line.
+            record.msg = "<log message dropped: it could not be redacted>"
+            record.exc_text = "<dropped>" if record.exc_info else None
+            record.stack_info = "<dropped>" if record.stack_info else None
         record.args = None
         return record
 
