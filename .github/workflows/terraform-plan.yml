@@ -1,8 +1,8 @@
 name: terraform-plan
 
 # Plans a pull request against dev, with the same admin login as deploy.yml. This file
-# comes from the pull request, so nothing in it is a protection: the approval that GitHub
-# environment snowflake-terraform-dev asks for is.
+# comes from the pull request, so nothing in it is a protection: the branch rules and any
+# required reviewers of GitHub environment snowflake-terraform-dev are.
 on:
   pull_request:
     paths:

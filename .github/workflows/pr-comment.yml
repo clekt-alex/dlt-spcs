@@ -96,7 +96,7 @@ jobs:
             echo "| --- | --- | --- | --- |"
             printf '%s%s\n' "$new" "$kept" | sed '/^$/d' | LC_ALL=C sort -s -t '|' -k 2,2
             echo
-            echo "A workflow adds its rows when it finishes, and runs only if the pull request changes files it covers. A Snowflake plan, where enabled, runs only after someone approves it, so its row can come much later."
+            echo "A workflow adds its rows when it finishes, and runs only if the pull request changes files it covers. A Snowflake plan, where enabled, may wait for someone to approve it, so its row can come later."
           } > "$RUNNER_TEMP/comment.md"
 
           if [ -n "$id" ]; then

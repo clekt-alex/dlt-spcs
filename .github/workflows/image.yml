@@ -63,11 +63,24 @@ jobs:
             echo 'dummy = "x"' > "$d/secrets.toml"
           done
 
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # Layers are cached in GitHub's Actions cache, so an unchanged uv.lock skips the
+      # dependency install. Caches written by a pull request are never read by main.
+      # The context is the working tree, not Git, so the dummy secrets files above are
+      # in it and only .dockerignore keeps them out.
       - name: Build image
         id: build
-        run: |
-          docker build --platform linux/amd64 -f runner/Dockerfile \
-            --build-arg "GIT_SHA=$GITHUB_SHA" -t "$IMAGE_NAME:$GITHUB_SHA" .
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: runner/Dockerfile
+          platforms: linux/amd64
+          build-args: GIT_SHA=${{ github.sha }}
+          tags: ${{ env.IMAGE_NAME }}:${{ github.sha }}
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
       - name: Check the image runs as non-root and holds no .dlt folder or secrets
         id: contents
