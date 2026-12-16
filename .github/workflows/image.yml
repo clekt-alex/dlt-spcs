@@ -57,7 +57,11 @@ jobs:
             echo "::error::image runs as root"
             exit 1
           fi
-          found=$(docker run --rm --entrypoint find "$IMAGE_NAME:$GITHUB_SHA" /app -name .dlt)
+          # dlt ships a .dlt template inside site-packages, so skip /app/.venv.
+          found=$(docker run --rm --entrypoint find "$IMAGE_NAME:$GITHUB_SHA" /app -path /app/.venv -prune -o -name .dlt -print) || {
+            echo "::error::find failed"
+            exit 1
+          }
           if [ -n "$found" ]; then
             echo "::error::a .dlt folder was copied into the image"
             exit 1
