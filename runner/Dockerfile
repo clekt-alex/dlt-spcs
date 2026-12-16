@@ -1,5 +1,5 @@
 # Build from the repository root: docker build -f runner/Dockerfile .
-FROM python:3.12-slim
+FROM python:3.14-slim
 
 COPY --from=ghcr.io/astral-sh/uv:0.13.16 /uv /usr/local/bin/uv
 
