@@ -2,13 +2,13 @@ mock_provider "snowflake" {
   # Mocked computed values: the provider normally fills these in.
   mock_resource "snowflake_schema" {
     defaults = {
-      fully_qualified_name = "\"DEV_DLT\".\"DLT_PLATFORM\""
+      fully_qualified_name = "\"ADMIN_DB\".\"DLT\""
     }
   }
 
   mock_resource "snowflake_image_repository" {
     defaults = {
-      fully_qualified_name = "\"DEV_DLT\".\"DLT_PLATFORM\".\"IMAGES\""
+      fully_qualified_name = "\"ADMIN_DB\".\"DLT\".\"IMAGES\""
       show_output          = [{ repository_url = "example-org-example-acct.registry.snowflakecomputing.com/dev_dlt/dlt_platform/images" }]
     }
   }
@@ -40,11 +40,23 @@ run "default_names" {
     error_message = "warehouse, role or pool name"
   }
   assert {
-    condition     = local.platform_schema == "DLT_PLATFORM" && snowflake_image_repository.images.name == "IMAGES"
+    condition     = local.platform_schema == "DLT" && snowflake_image_repository.images.name == "IMAGES"
     error_message = "schema or repository name"
   }
   assert {
-    condition     = local.image_path == "/dev_dlt/dlt_platform/images/dlt-runner:abc1234"
+    condition     = snowflake_database.admin[0].name == "ADMIN_DB" && snowflake_schema.platform.database == "ADMIN_DB"
+    error_message = "the platform schema must be in the admin database"
+  }
+  assert {
+    condition     = snowflake_grant_privileges_to_account_role.loader_admin_database.on_account_object[0].object_name == "ADMIN_DB" && snowflake_grant_privileges_to_account_role.loader_admin_database.privileges == toset(["USAGE"])
+    error_message = "the loader may only use the admin database"
+  }
+  assert {
+    condition     = snowflake_grant_privileges_to_account_role.loader_database.on_account_object[0].object_name == "DEV_DLT"
+    error_message = "the loader creates its schemas in the data database"
+  }
+  assert {
+    condition     = local.image_path == "/admin_db/dlt/images/dlt-runner:abc1234"
     error_message = "image path: ${local.image_path}"
   }
   assert {
@@ -66,8 +78,8 @@ run "existing_database_is_used" {
     error_message = "existing database not used"
   }
   assert {
-    condition     = snowflake_schema.platform.database == "SHARED_DB" && local.image_path == "/shared_db/dlt_platform/images/dlt-runner:abc1234"
-    error_message = "schema and image path must use the existing database"
+    condition     = snowflake_schema.platform.database == "ADMIN_DB" && local.image_path == "/admin_db/dlt/images/dlt-runner:abc1234"
+    error_message = "the platform schema stays in the admin database"
   }
   assert {
     condition     = local.loader_role == "DEV_DLT_LOADER"
@@ -109,6 +121,34 @@ run "existing_warehouse_needs_a_name" {
   expect_failures = [var.warehouse_name]
 }
 
+run "shared_account_uses_the_existing_admin_database" {
+  command = plan
+
+  variables {
+    create_admin_database = false
+    platform_schema       = "DLT_TEST"
+  }
+
+  assert {
+    condition     = length(snowflake_database.admin) == 0 && snowflake_schema.platform.database == "ADMIN_DB" && snowflake_schema.platform.name == "DLT_TEST"
+    error_message = "admin database must not be created"
+  }
+  assert {
+    condition     = local.image_path == "/admin_db/dlt_test/images/dlt-runner:abc1234"
+    error_message = "image path: ${local.image_path}"
+  }
+}
+
+run "bad_platform_schema_is_rejected" {
+  command = plan
+
+  variables {
+    platform_schema = "dlt-dev"
+  }
+
+  expect_failures = [var.platform_schema]
+}
+
 run "environment_tag_is_the_default" {
   command = plan
 
@@ -117,7 +157,7 @@ run "environment_tag_is_the_default" {
   }
 
   assert {
-    condition     = local.image_path == "/dev_dlt/dlt_platform/images/dlt-runner:default"
+    condition     = local.image_path == "/admin_db/dlt/images/dlt-runner:default"
     error_message = "image path: ${local.image_path}"
   }
 }

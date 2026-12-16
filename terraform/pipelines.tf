@@ -68,9 +68,10 @@ locals {
           "'dataset' must not be empty" = try(
             local.pipeline_types[file].dataset == "string" && trimspace(doc.dataset) == "", false
           )
-          # dlt normalizes names, so dlt-platform and dltPlatform are also DLT_PLATFORM.
+          # Only if the data goes into the admin database too. dlt normalizes names, so
+          # dlt-dev and dltDev are also DLT_DEV.
           "'dataset' must not be the platform schema ${local.platform_schema}" = try(
-            replace(lower(doc.dataset), "/[^a-z0-9]/", "") == replace(lower(local.platform_schema), "_", ""), false
+            local.database == local.admin_database && replace(lower(doc.dataset), "/[^a-z0-9]/", "") == replace(lower(local.platform_schema), "_", ""), false
           )
           # dlt would find the existing schema, where the loader role can't create tables.
           "'dataset' must not be PUBLIC, which the loader role does not own" = try(lower(trimspace(doc.dataset)) == "public", false)
@@ -158,7 +159,7 @@ locals {
           },
           length(pipeline.secrets) == 0 ? {} : {
             secrets = [for secret in pipeline.secrets : {
-              snowflakeSecret = { objectName = "${local.database}.${local.platform_schema}.${upper(name)}__${upper(secret)}" }
+              snowflakeSecret = { objectName = "${local.admin_database}.${local.platform_schema}.${upper(name)}__${upper(secret)}" }
               secretKeyRef    = "secret_string"
               envVarName      = "SECRET_${upper(secret)}"
             }]
@@ -277,7 +278,7 @@ resource "snowflake_task" "pipeline" {
       END;
     EOT
     ),
-    "${local.database}.${local.platform_schema}.${each.value.task}_JOB",
+    "${local.admin_database}.${local.platform_schema}.${each.value.task}_JOB",
     local.compute_pool,
     each.value.integration,
     local.warehouse,
@@ -301,5 +302,5 @@ resource "snowflake_task" "pipeline" {
 
 output "task_names" {
   description = "Pipeline name to full task name, as used by EXECUTE TASK."
-  value       = { for name, pipeline in local.pipelines : name => "${local.database}.${local.platform_schema}.${pipeline.task}" }
+  value       = { for name, pipeline in local.pipelines : name => "${local.admin_database}.${local.platform_schema}.${pipeline.task}" }
 }

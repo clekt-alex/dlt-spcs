@@ -1,9 +1,13 @@
 locals {
-  database        = var.create_database ? snowflake_database.main[0].name : var.database_name
-  warehouse       = var.create_warehouse ? snowflake_warehouse.main[0].name : var.warehouse_name
-  loader_role     = "${var.name_prefix}_DLT_LOADER"
-  compute_pool    = "${var.name_prefix}_DLT_POOL"
-  platform_schema = "DLT_PLATFORM"
+  # The loaded data, one schema per dataset.
+  database = var.create_database ? snowflake_database.main[0].name : var.database_name
+  # The tasks, secrets, network rules and image repository, in one schema of the admin database.
+  admin_database  = var.create_admin_database ? snowflake_database.admin[0].name : var.admin_database_name
+  platform_schema = var.platform_schema
+
+  warehouse    = var.create_warehouse ? snowflake_warehouse.main[0].name : var.warehouse_name
+  loader_role  = "${var.name_prefix}_DLT_LOADER"
+  compute_pool = "${var.name_prefix}_DLT_POOL"
 
   image_repository = "IMAGES"
   ci_name          = "${var.name_prefix}_DLT_CI"
@@ -14,7 +18,7 @@ locals {
   image_tag = coalesce(var.image_tag, var.environment)
 
   # Path used in the service specification, lower case except for the tag.
-  image_path = "/${lower(local.database)}/${lower(local.platform_schema)}/${lower(local.image_repository)}/dlt-runner:${local.image_tag}"
+  image_path = "/${lower(local.admin_database)}/${lower(local.platform_schema)}/${lower(local.image_repository)}/dlt-runner:${local.image_tag}"
 }
 
 # The database holds loaded data, so Terraform refuses to destroy it. Don't change
@@ -25,6 +29,19 @@ resource "snowflake_database" "main" {
   count = var.create_database ? 1 : 0
 
   name = "${var.name_prefix}_DLT"
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+# Shared by everything an account runs, not only by dlt, so Terraform refuses to destroy
+# it. With two environments in one account, only one of them creates it: set
+# create_admin_database = false in the other.
+resource "snowflake_database" "admin" {
+  count = var.create_admin_database ? 1 : 0
+
+  name = var.admin_database_name
 
   lifecycle {
     prevent_destroy = true
@@ -60,7 +77,7 @@ resource "snowflake_grant_account_role" "loader_to_admin" {
 }
 
 resource "snowflake_schema" "platform" {
-  database = local.database
+  database = local.admin_database
   name     = local.platform_schema
 }
 
@@ -88,6 +105,16 @@ resource "snowflake_grant_privileges_to_account_role" "loader_database" {
   on_account_object {
     object_type = "DATABASE"
     object_name = local.database
+  }
+}
+
+resource "snowflake_grant_privileges_to_account_role" "loader_admin_database" {
+  account_role_name = snowflake_account_role.loader.name
+  privileges        = ["USAGE"]
+
+  on_account_object {
+    object_type = "DATABASE"
+    object_name = local.admin_database
   }
 }
 
@@ -227,7 +254,7 @@ resource "snowflake_grant_privileges_to_account_role" "ci_database" {
 
   on_account_object {
     object_type = "DATABASE"
-    object_name = local.database
+    object_name = local.admin_database
   }
 }
 

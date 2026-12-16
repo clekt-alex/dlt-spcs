@@ -10,6 +10,12 @@ user              = "EXAMPLE_USER"
 environment = "dev"
 name_prefix = "DEV"
 
+# Schema in ADMIN_DB for the tasks, secrets and image repository. The default, DLT,
+# suits one environment per account. When dev and test share an account, give each
+# its own schema, and let only one of them create ADMIN_DB.
+platform_schema = "DLT_DEV"
+# create_admin_database = false   # in the environment that does not create ADMIN_DB
+
 # Optional: pin the tasks to one image by its commit SHA. Unset, they use the "dev"
 # tag, which every image push from main moves. "latest" is rejected.
 # image_tag = "<commit SHA>"

@@ -1,13 +1,13 @@
 mock_provider "snowflake" {
   mock_resource "snowflake_schema" {
     defaults = {
-      fully_qualified_name = "\"DEV_DLT\".\"DLT_PLATFORM\""
+      fully_qualified_name = "\"ADMIN_DB\".\"DLT\""
     }
   }
 
   mock_resource "snowflake_image_repository" {
     defaults = {
-      fully_qualified_name = "\"DEV_DLT\".\"DLT_PLATFORM\".\"IMAGES\""
+      fully_qualified_name = "\"ADMIN_DB\".\"DLT\".\"IMAGES\""
       show_output          = [{ repository_url = "example.com/images" }]
     }
   }
@@ -39,8 +39,8 @@ run "valid_pair" {
 
   assert {
     condition = output.task_names == {
-      orders_csv  = "DEV_DLT.DLT_PLATFORM.DLT_ORDERS_CSV"
-      tickets_api = "DEV_DLT.DLT_PLATFORM.DLT_TICKETS_API"
+      orders_csv  = "ADMIN_DB.DLT.DLT_ORDERS_CSV"
+      tickets_api = "ADMIN_DB.DLT.DLT_TICKETS_API"
     }
     error_message = "task names"
   }
@@ -65,10 +65,10 @@ run "valid_pair" {
   assert {
     condition = replace(snowflake_task.pipeline["orders_csv"].sql_statement, split("$$", snowflake_task.pipeline["orders_csv"].sql_statement)[1], "SPEC") == chomp(<<-EOT
       BEGIN
-        DROP SERVICE IF EXISTS DEV_DLT.DLT_PLATFORM.DLT_ORDERS_CSV_JOB;
+        DROP SERVICE IF EXISTS ADMIN_DB.DLT.DLT_ORDERS_CSV_JOB;
         EXECUTE JOB SERVICE
           IN COMPUTE POOL DEV_DLT_POOL
-          NAME = DEV_DLT.DLT_PLATFORM.DLT_ORDERS_CSV_JOB
+          NAME = ADMIN_DB.DLT.DLT_ORDERS_CSV_JOB
           EXTERNAL_ACCESS_INTEGRATIONS = (DEV_DLT_ORDERS_CSV_EAI)
           QUERY_WAREHOUSE = DEV_DLT_WH
           FROM SPECIFICATION $$SPEC$$;
@@ -89,7 +89,7 @@ run "valid_pair" {
       spec = {
         containers = [{
           name  = "runner"
-          image = "/dev_dlt/dlt_platform/images/dlt-runner:abc1234"
+          image = "/admin_db/dlt/images/dlt-runner:abc1234"
           env = {
             DESTINATION__SNOWFLAKE__CREDENTIALS__AUTHENTICATOR = "oauth"
             DESTINATION__SNOWFLAKE__CREDENTIALS__DATABASE      = "DEV_DLT"
@@ -108,12 +108,12 @@ run "valid_pair" {
           }
           secrets = [
             {
-              snowflakeSecret = { objectName = "DEV_DLT.DLT_PLATFORM.ORDERS_CSV__AWS_ACCESS_KEY_ID" }
+              snowflakeSecret = { objectName = "ADMIN_DB.DLT.ORDERS_CSV__AWS_ACCESS_KEY_ID" }
               secretKeyRef    = "secret_string"
               envVarName      = "SECRET_AWS_ACCESS_KEY_ID"
             },
             {
-              snowflakeSecret = { objectName = "DEV_DLT.DLT_PLATFORM.ORDERS_CSV__AWS_SECRET_ACCESS_KEY" }
+              snowflakeSecret = { objectName = "ADMIN_DB.DLT.ORDERS_CSV__AWS_SECRET_ACCESS_KEY" }
               secretKeyRef    = "secret_string"
               envVarName      = "SECRET_AWS_SECRET_ACCESS_KEY"
             },
@@ -125,7 +125,7 @@ run "valid_pair" {
   }
   assert {
     condition = yamldecode(split("$$", snowflake_task.pipeline["tickets_api"].sql_statement)[1]).spec.containers[0].secrets == [{
-      snowflakeSecret = { objectName = "DEV_DLT.DLT_PLATFORM.TICKETS_API__ACCESS_TOKEN" }
+      snowflakeSecret = { objectName = "ADMIN_DB.DLT.TICKETS_API__ACCESS_TOKEN" }
       secretKeyRef    = "secret_string"
       envVarName      = "SECRET_ACCESS_TOKEN"
     }]
@@ -150,7 +150,7 @@ run "valid_pair" {
     error_message = "one secret per listed name"
   }
   assert {
-    condition     = alltrue([for name, s in snowflake_secret_with_generic_string.pipeline : s.name == name && s.schema == "DLT_PLATFORM" && nonsensitive(s.secret_string) == "REPLACE_ME"])
+    condition     = alltrue([for name, s in snowflake_secret_with_generic_string.pipeline : s.name == name && s.schema == "DLT" && nonsensitive(s.secret_string) == "REPLACE_ME"])
     error_message = "secrets must hold the placeholder"
   }
   assert {
@@ -248,15 +248,15 @@ run "extra_egress_empty_is_rejected" {
 run "wiring" {
   override_resource {
     target = snowflake_network_rule.pipeline["orders_csv"]
-    values = { fully_qualified_name = "DEV_DLT.DLT_PLATFORM.RULE_ORDERS" }
+    values = { fully_qualified_name = "ADMIN_DB.DLT.RULE_ORDERS" }
   }
   override_resource {
     target = snowflake_network_rule.pipeline["tickets_api"]
-    values = { fully_qualified_name = "DEV_DLT.DLT_PLATFORM.RULE_TICKETS" }
+    values = { fully_qualified_name = "ADMIN_DB.DLT.RULE_TICKETS" }
   }
   override_resource {
     target = snowflake_secret_with_generic_string.pipeline["TICKETS_API__ACCESS_TOKEN"]
-    values = { fully_qualified_name = "DEV_DLT.DLT_PLATFORM.SECRET_TICKETS" }
+    values = { fully_qualified_name = "ADMIN_DB.DLT.SECRET_TICKETS" }
   }
 
   # With the default provider the container would run as ACCOUNTADMIN.
@@ -265,7 +265,7 @@ run "wiring" {
     error_message = "tasks must be created through snowflake.loader"
   }
   assert {
-    condition     = snowflake_external_access_integration.pipeline["orders_csv"].allowed_network_rules == toset(["DEV_DLT.DLT_PLATFORM.RULE_ORDERS"]) && snowflake_external_access_integration.pipeline["tickets_api"].allowed_network_rules == toset(["DEV_DLT.DLT_PLATFORM.RULE_TICKETS"])
+    condition     = snowflake_external_access_integration.pipeline["orders_csv"].allowed_network_rules == toset(["ADMIN_DB.DLT.RULE_ORDERS"]) && snowflake_external_access_integration.pipeline["tickets_api"].allowed_network_rules == toset(["ADMIN_DB.DLT.RULE_TICKETS"])
     error_message = "each integration allows only its own rule"
   }
   assert {
@@ -286,7 +286,7 @@ run "wiring" {
     error_message = "READ on each secret"
   }
   assert {
-    condition     = snowflake_grant_privileges_to_account_role.pipeline_secret["TICKETS_API__ACCESS_TOKEN"].on_schema_object[0].object_name == "DEV_DLT.DLT_PLATFORM.SECRET_TICKETS"
+    condition     = snowflake_grant_privileges_to_account_role.pipeline_secret["TICKETS_API__ACCESS_TOKEN"].on_schema_object[0].object_name == "ADMIN_DB.DLT.SECRET_TICKETS"
     error_message = "each grant is on its own secret"
   }
 }
@@ -465,14 +465,32 @@ run "dollar_quotes" {
   }
 }
 
+# Its own state: dropping create_database would otherwise plan to destroy the database
+# that earlier runs created, which prevent_destroy refuses.
 run "platform_dataset" {
-  command = plan
+  command   = plan
+  state_key = "platform_dataset"
   variables {
-    pipelines_path = "tests/fixtures/platform_dataset"
+    pipelines_path  = "tests/fixtures/platform_dataset"
+    create_database = false
+    database_name   = "ADMIN_DB"
+    platform_schema = "DLT_PLATFORM"
   }
   expect_failures = [terraform_data.validate_pipelines]
   assert {
     condition     = join("\n", local.pipeline_errors) == join("\n", [for f in ["p", "q"] : "${f}.yaml: 'dataset' must not be the platform schema DLT_PLATFORM"])
+    error_message = join("\n", local.pipeline_errors)
+  }
+}
+
+run "platform_dataset_in_another_database" {
+  command = plan
+  variables {
+    pipelines_path  = "tests/fixtures/platform_dataset"
+    platform_schema = "DLT_PLATFORM"
+  }
+  assert {
+    condition     = length(local.pipeline_errors) == 0
     error_message = join("\n", local.pipeline_errors)
   }
 }
