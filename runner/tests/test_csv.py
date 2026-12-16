@@ -33,6 +33,10 @@ def pipeline(tmp_path):
     )
 
 
+def load(pipeline, cfg):
+    return pipeline.run(build_source(cfg))
+
+
 def rows(pipeline, table):
     with pipeline.sql_client() as client:
         return client.execute_sql(f"select count(*) from {table}")[0][0]
@@ -47,12 +51,12 @@ def test_append_loads_only_new_files(tmp_path, pipeline):
     data.mkdir()
     write_csv(data / "a.csv", "id\n1\n2\n", 1000)
     cfg = make_cfg(data, [one("t", "append")])
-    pipeline.run(build_source(cfg))
+    load(pipeline, cfg)
     assert rows(pipeline, "t") == 2
-    pipeline.run(build_source(cfg))
+    load(pipeline, cfg)
     assert rows(pipeline, "t") == 2
     write_csv(data / "b.csv", "id\n3\n", 2000)
-    pipeline.run(build_source(cfg))
+    load(pipeline, cfg)
     assert rows(pipeline, "t") == 3
 
 
@@ -61,10 +65,10 @@ def test_replace_keeps_rows_from_old_files(tmp_path, pipeline):
     data.mkdir()
     write_csv(data / "a.csv", "id\n1\n2\n", 1000)
     cfg = make_cfg(data, [one("t", "replace")])
-    pipeline.run(build_source(cfg))
+    load(pipeline, cfg)
     assert rows(pipeline, "t") == 2
     write_csv(data / "b.csv", "id\n3\n", 2000)
-    pipeline.run(build_source(cfg))
+    load(pipeline, cfg)
     assert rows(pipeline, "t") == 3
 
 
@@ -80,7 +84,7 @@ def test_tables_have_separate_cursors(tmp_path, pipeline):
             one("customers", "append", glob="customers.csv"),
         ],
     )
-    pipeline.run(build_source(cfg))
+    load(pipeline, cfg)
     assert rows(pipeline, "orders") == 1
     assert rows(pipeline, "customers") == 2
 
@@ -89,11 +93,77 @@ def test_replace_without_files_fails(tmp_path, pipeline):
     data = tmp_path / "data"
     data.mkdir()
     write_csv(data / "a.csv", "id\n1\n2\n", 1000)
-    pipeline.run(build_source(make_cfg(data, [one("t", "replace")])))
-    cfg = make_cfg(data, [one("t", "replace", glob="missing*.csv")])
-    with pytest.raises(ValueError, match=r"missing\*\.csv"):
-        build_source(cfg)
+    cfg = make_cfg(data, [one("t", "replace", glob="*.csv")])
+    load(pipeline, cfg)
     assert rows(pipeline, "t") == 2
+    (data / "a.csv").unlink()
+    with pytest.raises(ValueError, match=r"\*\.csv"):
+        load(pipeline, cfg)
+    assert rows(pipeline, "t") == 2
+
+
+def test_replace_rerun_unchanged(tmp_path, pipeline):
+    data = tmp_path / "data"
+    data.mkdir()
+    write_csv(data / "a.csv", "id\n1\n2\n", 1000)
+    cfg = make_cfg(data, [one("t", "replace")])
+    load(pipeline, cfg)
+    load(pipeline, cfg)
+    assert rows(pipeline, "t") == 2
+
+
+def test_merge_updates_existing_row(tmp_path, pipeline):
+    data = tmp_path / "data"
+    data.mkdir()
+    write_csv(data / "a.csv", "id,v\n1,x\n2,y\n", 1000)
+    cfg = make_cfg(data, [one("t", "merge", primary_key="id")])
+    load(pipeline, cfg)
+    write_csv(data / "b.csv", "id,v\n1,z\n", 2000)
+    load(pipeline, cfg)
+    assert rows(pipeline, "t") == 2
+    with pipeline.sql_client() as client:
+        assert client.execute_sql("select v from t where id = 1")[0][0] == "z"
+
+
+def test_replace_and_append_in_one_pipeline(tmp_path, pipeline):
+    data = tmp_path / "data"
+    data.mkdir()
+    write_csv(data / "r.csv", "id\n1\n2\n", 1000)
+    write_csv(data / "a.csv", "id\n1\n", 1000)
+    cfg = make_cfg(
+        data,
+        [one("r", "replace", glob="r*.csv"), one("a", "append", glob="a*.csv")],
+    )
+    load(pipeline, cfg)
+    load(pipeline, cfg)
+    assert rows(pipeline, "r") == 2
+    assert rows(pipeline, "a") == 1
+
+
+@pytest.mark.parametrize(
+    "source, match",
+    [
+        ({"bucket_url": "file:///x"}, "files"),
+        ({"bucket_url": "file:///x", "files": []}, "files"),
+        ({"bucket_url": "file:///x", "files": "nope"}, "files"),
+        ({"bucket_url": "file:///x", "files": ["nope"]}, r"files\[0\]"),
+        ({"bucket_url": "file:///x", "files": [{"glob": "*", "write_disposition": "append"}]}, "table"),
+        ({"bucket_url": "file:///x", "files": [{"table": "t", "write_disposition": "append"}]}, "glob"),
+        ({"bucket_url": "file:///x", "files": [{"table": "t", "glob": "*"}]}, "write_disposition"),
+        ({"bucket_url": "file:///x", "files": [{"table": "t", "glob": "*", "write_disposition": "replce"}]}, "replce"),
+        ({"bucket_url": "file:///x", "files": [{"table": "t", "glob": "*", "write_disposition": "merge"}]}, "primary_key"),
+    ],
+)
+def test_invalid_source_is_value_error(source, match):
+    with pytest.raises(ValueError, match=match):
+        build_source(PipelineConfig("p", "csv", "d", source, {}))
+
+
+def test_unknown_scheme_names_scheme_not_url():
+    url = "gs://user:hunter2@bucket/x"
+    with pytest.raises(ValueError, match="gs") as exc:
+        csv_credentials({"bucket_url": url}, {})
+    assert "hunter2" not in str(exc.value)
 
 
 def test_aws_credentials():
@@ -125,6 +195,14 @@ def test_azure_credentials():
 def test_azure_credentials_missing_account_name_is_named():
     with pytest.raises(ValueError, match="azure_storage_account_name"):
         csv_credentials({"bucket_url": "abfss://c"}, {"azure_storage_account_key": "fake-key"})
+
+
+def test_abfss_credentials():
+    creds = csv_credentials(
+        {"bucket_url": "abfss://c@fakeacct.dfs.core.windows.net/x", "azure_storage_account_name": "fakeacct"},
+        {"azure_storage_account_key": "fake-key"},
+    )
+    assert isinstance(creds, AzureCredentialsWithoutDefaults)
 
 
 def test_local_url_has_no_credentials(tmp_path):
