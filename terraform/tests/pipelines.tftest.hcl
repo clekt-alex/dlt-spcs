@@ -15,6 +15,13 @@ mock_provider "snowflake" {
 
 mock_provider "snowflake" {
   alias = "loader"
+
+  # Shows which provider created the task.
+  mock_resource "snowflake_task" {
+    defaults = {
+      fully_qualified_name = "CREATED_BY_LOADER"
+    }
+  }
 }
 
 variables {
@@ -171,6 +178,11 @@ run "wiring" {
     values = { fully_qualified_name = "DEV_DLT.DLT_PLATFORM.SECRET_TICKETS" }
   }
 
+  # With the default provider the container would run as ACCOUNTADMIN.
+  assert {
+    condition     = alltrue([for task in snowflake_task.pipeline : task.fully_qualified_name == "CREATED_BY_LOADER"])
+    error_message = "tasks must be created through snowflake.loader"
+  }
   assert {
     condition     = snowflake_external_access_integration.pipeline["orders_csv"].allowed_network_rules == toset(["DEV_DLT.DLT_PLATFORM.RULE_ORDERS"]) && snowflake_external_access_integration.pipeline["tickets_api"].allowed_network_rules == toset(["DEV_DLT.DLT_PLATFORM.RULE_TICKETS"])
     error_message = "each integration allows only its own rule"
@@ -219,16 +231,68 @@ run "defaults" {
   }
 }
 
-run "missing_folder_means_no_pipelines" {
+# The next two runs share a state: the first stores a value the configuration does
+# not have, and the second shows that Terraform plans to keep it.
+run "operator_sets_secret" {
+  state_key = "operator_secret"
+
+  module {
+    source = "./tests/setup/operator_secret"
+  }
+}
+
+run "operator_secret_is_kept" {
+  command   = plan
+  state_key = "operator_secret"
+
+  assert {
+    condition     = nonsensitive(snowflake_secret_with_generic_string.pipeline["TICKETS_API__ACCESS_TOKEN"].secret_string) == "set-by-operator"
+    error_message = "Terraform must not overwrite a secret's value"
+  }
+}
+
+run "gitkeep_marks_an_empty_folder" {
   command = plan
 
   variables {
-    pipelines_path = null
+    pipelines_path = "tests/fixtures"
   }
 
   assert {
-    condition     = length(output.task_names) == 0 && length(snowflake_task.pipeline) == 0 && local.pipelines_path == "./../pipelines/default"
-    error_message = "no folder, no pipelines"
+    condition     = length(output.task_names) == 0 && length(snowflake_task.pipeline) == 0
+    error_message = "no files, no pipelines"
+  }
+}
+
+run "edge_values_are_accepted" {
+  command = plan
+
+  variables {
+    pipelines_path = "tests/fixtures/edge_values"
+  }
+
+  assert {
+    condition     = length(snowflake_task.pipeline) == 2 && snowflake_task.pipeline["a"].user_task_timeout_ms == 604800000
+    error_message = "valid schedules, hosts and the longest timeout"
+  }
+}
+
+run "quoted_dates_are_unchanged" {
+  command = plan
+
+  variables {
+    pipelines_path = "tests/fixtures/quoted_dates"
+  }
+
+  assert {
+    condition = jsondecode(yamldecode(split("$$", snowflake_task.pipeline["p"].sql_statement)[1]).spec.containers[0].env.PIPELINE_CONFIG).source == {
+      module    = "hello"
+      date      = "2024-01-01"
+      datetime  = "2024-01-01 10:00:00"
+      timestamp = "2024-01-01T00:00:00Z"
+      fraction  = "2024-01-01T10:00:00.5+01:00"
+    }
+    error_message = "quoted dates must reach the runner as written"
   }
 }
 
@@ -303,7 +367,7 @@ run "empty_egress" {
   }
   expect_failures = [terraform_data.validate_pipelines]
   assert {
-    condition     = join("\n", local.pipeline_errors) == "p.yaml: 'egress' must be a non-empty list of hosts such as api.example.com:443, without https://"
+    condition     = join("\n", local.pipeline_errors) == "p.yaml: 'egress' must be a non-empty list of hosts such as api.example.com:443 or *.example.com, without https://, and ports up to 65535"
     error_message = join("\n", local.pipeline_errors)
   }
 }
@@ -363,8 +427,8 @@ run "bad_values" {
     condition = toset(local.pipeline_errors) == toset(flatten([for f in ["p", "q"] : [
       "${f}.yaml: 'schedule' must be five cron fields and a time zone, such as 0 2 * * * UTC",
       "${f}.yaml: 'dataset' must not be empty",
-      "${f}.yaml: 'timeout_minutes' must be a whole number of at least 1",
-      "${f}.yaml: 'egress' must be a non-empty list of hosts such as api.example.com:443, without https://",
+      "${f}.yaml: 'timeout_minutes' must be a whole number from 1 to 10080 (7 days)",
+      "${f}.yaml: 'egress' must be a non-empty list of hosts such as api.example.com:443 or *.example.com, without https://, and ports up to 65535",
       "${f}.yaml: 'secrets' must be a list of names made of lower-case letters, digits and underscores",
     ]]))
     error_message = join("\n", local.pipeline_errors)
@@ -378,7 +442,7 @@ run "bad_yaml" {
   }
   expect_failures = [terraform_data.validate_pipelines]
   assert {
-    condition     = join("\n", local.pipeline_errors) == "p.yaml: must be valid YAML with a mapping at the top level"
+    condition     = join("\n", local.pipeline_errors) == "p.yaml: must be valid YAML with a mapping at the top level, and without .inf or .nan"
     error_message = join("\n", local.pipeline_errors)
   }
 }
@@ -390,7 +454,115 @@ run "not_a_mapping" {
   }
   expect_failures = [terraform_data.validate_pipelines]
   assert {
-    condition     = join("\n", local.pipeline_errors) == "p.yaml: must be valid YAML with a mapping at the top level"
+    condition     = join("\n", local.pipeline_errors) == "p.yaml: must be valid YAML with a mapping at the top level, and without .inf or .nan"
+    error_message = join("\n", local.pipeline_errors)
+  }
+}
+
+run "unquoted_dates" {
+  command = plan
+  variables {
+    pipelines_path = "tests/fixtures/unquoted_dates"
+  }
+  expect_failures = [terraform_data.validate_pipelines]
+  assert {
+    condition     = join("\n", local.pipeline_errors) == join("\n", [for f in ["date", "datetime", "fraction"] : "${f}.yaml: dates and times must be quoted, otherwise Terraform rewrites them"])
+    error_message = join("\n", local.pipeline_errors)
+  }
+}
+
+run "non_finite" {
+  command = plan
+  variables {
+    pipelines_path = "tests/fixtures/non_finite"
+  }
+  expect_failures = [terraform_data.validate_pipelines]
+  assert {
+    condition     = join("\n", local.pipeline_errors) == join("\n", [for f in ["inf", "nan"] : "${f}.yaml: must be valid YAML with a mapping at the top level, and without .inf or .nan"])
+    error_message = join("\n", local.pipeline_errors)
+  }
+}
+
+run "unknown_key" {
+  command = plan
+  variables {
+    pipelines_path = "tests/fixtures/unknown_key"
+  }
+  expect_failures = [terraform_data.validate_pipelines]
+  assert {
+    condition     = join("\n", local.pipeline_errors) == "p.yaml: unknown key 'enable'"
+    error_message = join("\n", local.pipeline_errors)
+  }
+}
+
+run "yml_extension" {
+  command = plan
+  variables {
+    pipelines_path = "tests/fixtures/yml_extension"
+  }
+  expect_failures = [terraform_data.validate_pipelines]
+  assert {
+    condition     = join("\n", local.pipeline_errors) == "p.yml: rename it to p.yaml"
+    error_message = join("\n", local.pipeline_errors)
+  }
+}
+
+run "too_long" {
+  command = plan
+  variables {
+    pipelines_path = "tests/fixtures/too_long"
+  }
+  expect_failures = [terraform_data.validate_pipelines]
+  assert {
+    condition     = join("\n", local.pipeline_errors) == "p.yaml: 'timeout_minutes' must be a whole number from 1 to 10080 (7 days)"
+    error_message = join("\n", local.pipeline_errors)
+  }
+}
+
+run "bad_egress" {
+  command = plan
+  variables {
+    pipelines_path = "tests/fixtures/bad_egress"
+  }
+  expect_failures = [terraform_data.validate_pipelines]
+  assert {
+    condition     = join("\n", local.pipeline_errors) == join("\n", [for f in ["backslash", "inner_wildcard", "newline", "path", "port_range", "port_text", "quote", "semicolon"] : "${f}.yaml: 'egress' must be a non-empty list of hosts such as api.example.com:443 or *.example.com, without https://, and ports up to 65535"])
+    error_message = join("\n", local.pipeline_errors)
+  }
+}
+
+run "bad_schedule" {
+  command = plan
+  variables {
+    pipelines_path = "tests/fixtures/bad_schedule"
+  }
+  expect_failures = [terraform_data.validate_pipelines]
+  assert {
+    condition     = join("\n", local.pipeline_errors) == join("\n", [for f in ["backslash", "newline", "no_zone", "quote", "semicolon", "six_fields"] : "${f}.yaml: 'schedule' must be five cron fields and a time zone, such as 0 2 * * * UTC"])
+    error_message = join("\n", local.pipeline_errors)
+  }
+}
+
+run "missing_folder" {
+  command = plan
+  variables {
+    pipelines_path = "tests/fixtures/no_such_folder"
+  }
+  expect_failures = [terraform_data.validate_pipelines]
+  assert {
+    condition     = join("\n", local.pipeline_errors) == "no *.yaml files in tests/fixtures/no_such_folder; if that is intended, add an empty .gitkeep file to the folder"
+    error_message = join("\n", local.pipeline_errors)
+  }
+}
+
+run "missing_default_folder" {
+  command = plan
+  variables {
+    pipelines_path = null
+  }
+  expect_failures = [terraform_data.validate_pipelines]
+  assert {
+    condition     = join("\n", local.pipeline_errors) == "no *.yaml files in ./../pipelines/default; if that is intended, add an empty .gitkeep file to the folder"
     error_message = join("\n", local.pipeline_errors)
   }
 }

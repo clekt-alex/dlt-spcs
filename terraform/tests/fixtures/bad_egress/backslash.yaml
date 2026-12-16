@@ -1,0 +1,5 @@
+type: custom
+schedule: "0 2 * * * UTC"
+dataset: hello
+egress: ["a\\b.example.com"]
+source: { module: hello }

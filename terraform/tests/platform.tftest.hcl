@@ -25,6 +25,7 @@ variables {
   environment       = "default"
   name_prefix       = "DEV"
   image_tag         = "abc1234"
+  pipelines_path    = "tests/fixtures" # no pipelines, marked by .gitkeep
 }
 
 run "default_names" {

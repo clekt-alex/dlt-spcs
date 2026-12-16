@@ -1,0 +1,5 @@
+type: custom
+schedule: "*/5 1,2 1-5 L * Etc/GMT+1"
+dataset: hello
+egress: ["api.example.com"]
+source: { module: hello }

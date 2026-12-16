@@ -4,10 +4,11 @@ locals {
   pipelines_path = coalesce(var.pipelines_path, "${path.module}/../pipelines/${var.environment}")
 
   # File name => top-level keys, or null when the file is not a YAML mapping.
-  # merge() is what rejects lists and scalars. Keys without a value count as absent.
+  # merge() is what rejects lists and scalars, and the JSON round trip rejects .inf.
+  # Keys without a value count as absent.
   pipeline_files = {
     for file in fileset(local.pipelines_path, "*.yaml") : file => try({
-      for key, value in merge(yamldecode(file("${local.pipelines_path}/${file}"))) : key => value if value != null
+      for key, value in merge(jsondecode(jsonencode(yamldecode(file("${local.pipelines_path}/${file}"))))) : key => value if value != null
     }, null)
   }
 
@@ -35,7 +36,7 @@ locals {
   pipeline_required_keys = ["type", "schedule", "dataset", "egress", "source"]
 
   # Problems per file. The value checks use try(..., false) because a missing key
-  # or a wrong type is already reported by the first two lists.
+  # or a wrong type is already reported by the lists before them.
   pipeline_file_errors = {
     for file, doc in local.pipeline_files : file => concat(
       # Secret objects are named <PIPELINE>__<SECRET>. Without a double or
@@ -43,11 +44,12 @@ locals {
       can(regex("^[a-z][a-z0-9]*(_[a-z0-9]+)*\\.yaml$", file)) ? [] : [
         "the file name must start with a lower-case letter and contain only lower-case letters, digits and single underscores between them"
       ],
-      doc != null ? [] : ["must be valid YAML with a mapping at the top level"],
+      doc != null ? [] : ["must be valid YAML with a mapping at the top level, and without .inf or .nan"],
       [
         for key in local.pipeline_required_keys : "'${key}' is missing"
         if doc != null && !can(local.pipeline_types[file][key])
       ],
+      [for key in try(keys(doc), []) : "unknown key '${key}'" if !contains(keys(local.pipeline_key_types), key)],
       [
         for key, type in local.pipeline_key_types : "'${key}' must be a ${type}, not a ${local.pipeline_types[file][key]}"
         if try(local.pipeline_types[file][key] != type, false)
@@ -58,7 +60,7 @@ locals {
             local.pipeline_types[file].type == "string" && !contains(["csv", "api", "custom"], doc.type), false
           )
           "'schedule' must be five cron fields and a time zone, such as 0 2 * * * UTC" = try(
-            local.pipeline_types[file].schedule == "string" && !can(regex("^\\S+( +\\S+){5}$", doc.schedule)), false
+            local.pipeline_types[file].schedule == "string" && !can(regex("^([0-9A-Za-z*/,#-]+ +){5}[A-Za-z][0-9A-Za-z_/+-]*$", doc.schedule)), false
           )
           "'dataset' must not be empty" = try(
             local.pipeline_types[file].dataset == "string" && trimspace(doc.dataset) == "", false
@@ -67,21 +69,43 @@ locals {
           "'dataset' must not be the platform schema ${local.platform_schema}" = try(
             replace(lower(doc.dataset), "/[^a-z0-9]/", "") == replace(lower(local.platform_schema), "_", ""), false
           )
-          "'timeout_minutes' must be a whole number of at least 1" = try(
-            local.pipeline_types[file].timeout_minutes == "number" && (doc.timeout_minutes < 1 || doc.timeout_minutes != floor(doc.timeout_minutes)), false
+          "'timeout_minutes' must be a whole number from 1 to 10080 (7 days)" = try(
+            local.pipeline_types[file].timeout_minutes == "number" && (doc.timeout_minutes < 1 || doc.timeout_minutes > 10080 || doc.timeout_minutes != floor(doc.timeout_minutes)), false
           )
-          "'egress' must be a non-empty list of hosts such as api.example.com:443, without https://" = try(
-            local.pipeline_types[file].egress == "list" && (length(doc.egress) == 0 || !alltrue([for host in doc.egress : can(regex("^\"[^\\s\"/]+\"$", jsonencode(host)))])), false
+          "'egress' must be a non-empty list of hosts such as api.example.com:443 or *.example.com, without https://, and ports up to 65535" = try(
+            local.pipeline_types[file].egress == "list" && (length(doc.egress) == 0 || !alltrue([
+              for host in doc.egress : can(regex("^\"(\\*\\.)?[0-9A-Za-z.-]+(:[0-9]+)?\"$", jsonencode(host))) && try(tonumber(split(":", host)[1]), 0) <= 65535
+            ])), false
           )
           "'secrets' must be a list of names made of lower-case letters, digits and underscores" = try(
             local.pipeline_types[file].secrets == "list" && !alltrue([for name in doc.secrets : can(regex("^\"[a-z0-9_]+\"$", jsonencode(name)))]), false
+          )
+          # yamldecode turns an unquoted date into a full timestamp, which then
+          # differs from the text in the file.
+          "dates and times must be quoted, otherwise Terraform rewrites them" = try(
+            !alltrue([
+              for timestamp in regexall("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(?:\\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2})", jsonencode(doc)) :
+              strcontains(file("${local.pipelines_path}/${file}"), timestamp)
+            ]), false
           )
           "must not contain two dollar signs in a row, which would end the SQL string early" = strcontains(jsonencode(doc), "$$")
         } : message if failed
       ],
     )
   }
-  pipeline_errors = flatten([for file, errors in local.pipeline_file_errors : [for error in errors : "${file}: ${error}"]])
+
+  # An empty folder is more likely a mistyped path, and would destroy every
+  # pipeline object together with its secret values.
+  pipeline_folder_errors = (
+    length(fileset(local.pipelines_path, "*.{yaml,yml}")) > 0 || fileexists("${local.pipelines_path}/.gitkeep") ? [] : [
+      "no *.yaml files in ${local.pipelines_path}; if that is intended, add an empty .gitkeep file to the folder"
+    ]
+  )
+  pipeline_errors = concat(
+    local.pipeline_folder_errors,
+    [for file in fileset(local.pipelines_path, "*.yml") : "${file}: rename it to ${trimsuffix(file, ".yml")}.yaml"],
+    flatten([for file, errors in local.pipeline_file_errors : [for error in errors : "${file}: ${error}"]]),
+  )
 
   # Only valid files get this far, so nothing below can fail on bad input.
   pipelines = {
@@ -144,7 +168,7 @@ resource "terraform_data" "validate_pipelines" {
   lifecycle {
     precondition {
       condition     = length(local.pipeline_errors) == 0
-      error_message = "Invalid pipeline files in ${local.pipelines_path}:\n${join("\n", local.pipeline_errors)}"
+      error_message = "Invalid pipeline configuration in ${local.pipelines_path}:\n${join("\n", local.pipeline_errors)}"
     }
   }
 }
