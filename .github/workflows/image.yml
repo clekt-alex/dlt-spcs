@@ -22,7 +22,7 @@ permissions: {}
 
 # Never cancel a push that is in progress; PR runs can be superseded.
 concurrency:
-  group: image-${{ github.workflow }}-${{ github.ref }}
+  group: image-${{ inputs.environment || 'dev' }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:

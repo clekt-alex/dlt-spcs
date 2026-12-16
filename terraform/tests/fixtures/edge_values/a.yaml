@@ -3,4 +3,4 @@ schedule: "0 9 * * MON#1 Europe/London"
 dataset: hello
 egress: ["*.example.com:0", "api-1.example.com:65535", "example.com"]
 source: { module: hello }
-timeout_minutes: 10080
+timeout_minutes: 2880

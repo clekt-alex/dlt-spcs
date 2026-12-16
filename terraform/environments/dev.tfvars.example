@@ -24,5 +24,9 @@ image_tag = "0000000"
 # admin_role. Needs github_repository. See the README before switching it on.
 # github_deploy = true
 
+# Optional: hosts that every pipeline may reach, kept out of the public pipeline
+# files. The README explains when this may be needed.
+# extra_egress_hosts = ["stage.example.com:443"]
+
 # Optional: existing roles that should read the loaded data.
 # reader_roles = ["ANALYST"]

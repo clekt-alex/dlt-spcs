@@ -122,6 +122,21 @@ variable "reader_roles" {
   description = "Existing roles that get read access to the database, including future schemas, tables and views."
 }
 
+variable "extra_egress_hosts" {
+  type        = list(string)
+  default     = []
+  nullable    = false
+  sensitive   = true # plan logs can be public
+  description = "Hosts that every pipeline may reach, added to the egress list in its file. Meant for hosts that should not be in a public pipeline file, such as Snowflake's internal stage host."
+
+  validation {
+    condition = alltrue([
+      for host in var.extra_egress_hosts : can(regex(local.egress_host_pattern, jsonencode(host))) && try(tonumber(split(":", host)[1]), 0) <= 65535
+    ])
+    error_message = "extra_egress_hosts must be a list of hosts such as api.example.com:443 or *.example.com, without https://, and ports up to 65535."
+  }
+}
+
 variable "pipelines_path" {
   type        = string
   default     = null

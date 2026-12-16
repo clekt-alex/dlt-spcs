@@ -71,7 +71,7 @@ terraform workspace new dev
 Copy-Item environments/dev.tfvars.example environments/dev.tfvars
 ```
 
-Edit `environments/dev.tfvars`, which Git ignores. `image_tag` has no default and no image exists yet, so leave the placeholder `0000000`. A pipeline with `enabled: false` never tries to use it unless you run its task by hand.
+Edit `environments/dev.tfvars`, which Git ignores. Choose `name_prefix` with care and don't change it after the first deployment: Terraform would recreate the secrets and the image repository, and their values and images would be lost. `image_tag` has no default and no image exists yet, so leave the placeholder `0000000`. A pipeline with `enabled: false` never tries to use it unless you run its task by hand.
 
 Set `github_repository` to the value this prints:
 
@@ -88,9 +88,10 @@ The other variables are optional:
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `reader_roles` | `[]` | Existing roles, such as an analyst role, that may read the loaded data. They get access to the database and to schemas, tables and views created after the grant, but not to a warehouse. |
-| `create_database` | `true` | Creates `<name_prefix>_DLT`. If `false`, set `database_name` to an existing database. |
+| `create_database` | `true` | Creates `<name_prefix>_DLT`. If `false`, set `database_name` to an existing database. Two environments can't share one, because both would use the schema `DLT_PLATFORM`. |
 | `create_warehouse` | `true` | Creates the X-Small warehouse `<name_prefix>_DLT_WH`. If `false`, set `warehouse_name` to an existing one. |
 | `max_nodes` | `1` | Maximum nodes in the compute pool that runs the jobs. |
+| `extra_egress_hosts` | `[]` | Hosts that every pipeline may reach, in addition to its own list. See [below](#if-a-job-cant-reach-snowflakes-stage). |
 
 Both example pipelines in `pipelines/dev` will be created too, switched off. Delete `sales_csv.yaml` if you don't want it.
 
@@ -147,6 +148,8 @@ For `prod`, say, create the folder `pipelines/prod` with its pipeline files and 
 This covers the image push. Running Terraform from GitHub is [separate and optional](#deploying-from-github).
 
 The push uses GitHub's short-lived OIDC token. No Snowflake key or password is stored in GitHub.
+
+Protect `main` before you enable pushes or deployments: under Settings > Rules > Rulesets, require a pull request and passing checks. Whatever reaches `main` is built, pushed and, if you enable it, deployed. `terraform` and `image` run only when their files change, and a required check that never starts blocks the merge, so make a check required only if it runs on every pull request you expect.
 
 1. Under Settings > Environments, create an environment named `snowflake-image-<environment>` after the Terraform `environment`, here `snowflake-image-dev`.
 2. In that environment, under "Deployment branches and tags", choose selected branches and allow only `main`.
@@ -247,14 +250,16 @@ Create `pipelines/<environment>/<name>.yaml` and apply. The file name is the pip
 | --- | --- | --- |
 | `type` | yes | `csv`, `api` or `custom` |
 | `schedule` | yes | Five cron fields and a time zone, such as `"0 2 * * * UTC"` |
-| `dataset` | yes | Target schema, created by dlt. It can't be `DLT_PLATFORM`. |
+| `dataset` | yes | Target schema, created by dlt. It must be new or owned by the loader role, and can't be `DLT_PLATFORM` or `PUBLIC`. |
 | `egress` | yes | Hosts the job may reach, such as `api.example.com:443` or `*.example.com`. At least one, without `https://`. |
 | `source` | yes | Settings for the type, described below |
 | `secrets` | no | Secret names: lower-case letters, digits and underscores. Default: none. |
 | `enabled` | no | Whether the schedule runs. Default: `false`. |
-| `timeout_minutes` | no | Whole number from 1 to 10080 (7 days). Default: 60. |
+| `timeout_minutes` | no | Whole number from 1 to 2880 (2 days). Default: 60. |
 
-Unknown keys are rejected. Quote dates and times, and don't use two dollar signs in a row. Write `${name}` anywhere in `source` to insert the value of a listed secret when the job starts.
+Unknown keys are rejected. Quote dates and times, and don't use two dollar signs in a row. Write `${name}` anywhere in `source` to insert the value of a listed secret when the job starts. Never put a password, key or token directly in `source`: it would end up in Git, in the Terraform state and in the task definition.
+
+Two days is also Snowflake's default limit for a single statement, `STATEMENT_TIMEOUT_IN_SECONDS`. If your account, user or warehouse has a lower value, that one applies.
 
 Anyone who can read the repository can read the host and bucket names in its pipeline files. In a public repository, that is everyone.
 
@@ -332,6 +337,18 @@ SELECT * FROM TABLE(DEV_DLT.DLT_PLATFORM.DLT_GITHUB_API_JOB!SPCS_GET_LOGS());
 ```
 
 Each run replaces the previous job.
+
+### If a job can't reach Snowflake's stage
+
+dlt uploads files to Snowflake's internal stage before loading them. The container may need an egress rule for the stage's host; this is untested. If a load fails while uploading, find the host with:
+
+```sql
+SELECT value:type::STRING AS type, value:host::STRING AS host, value:port::STRING AS port
+FROM TABLE(FLATTEN(INPUT => PARSE_JSON(SYSTEM$ALLOWLIST())))
+WHERE value:type::STRING = 'STAGE';
+```
+
+Add it to the `.tfvars` file as `extra_egress_hosts = ["<host>:443"]` and apply. Don't put it in a pipeline file, which may be public. Plans then hide the host lists of all network rules, but Terraform can still print the host from Snowflake's own description of a rule when that rule changes later. In a public repository, apply such a change from your own machine.
 
 ## Things to know
 

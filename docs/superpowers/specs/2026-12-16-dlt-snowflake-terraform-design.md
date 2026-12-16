@@ -102,7 +102,7 @@ Shared resources:
 
 Per pipeline:
 
-- one egress network rule
+- one egress network rule, holding the file's hosts and any `extra_egress_hosts` from the `.tfvars` file
 - one external access integration and its `USAGE` grant
 - one secret per listed name, with `READ` granted to the loader role
 - one task

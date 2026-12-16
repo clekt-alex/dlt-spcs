@@ -13,9 +13,10 @@ locals {
   image_path = "/${lower(local.database)}/${lower(local.platform_schema)}/${lower(local.image_repository)}/dlt-runner:${var.image_tag}"
 }
 
-# The database holds loaded data, so Terraform refuses to destroy it. Renaming
-# it (a changed name_prefix) is an in-place rename, not a drop. To tear down an
-# environment on purpose, remove prevent_destroy first.
+# The database holds loaded data, so Terraform refuses to destroy it. Don't change
+# name_prefix after the first deployment: it renames the database in place, but
+# secrets and image repositories are recreated, which loses secret values and images.
+# To tear down an environment on purpose, remove prevent_destroy first.
 resource "snowflake_database" "main" {
   count = var.create_database ? 1 : 0
 

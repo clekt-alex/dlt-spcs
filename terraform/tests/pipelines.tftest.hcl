@@ -163,6 +163,87 @@ run "valid_pair" {
   }
 }
 
+# auth.example.com:443 is also in tickets_api's own list.
+run "extra_egress_hosts_are_added_to_every_rule" {
+  command = plan
+
+  variables {
+    extra_egress_hosts = ["stage.example.com:443", "auth.example.com:443", "stage.example.com:443"]
+  }
+
+  assert {
+    condition     = nonsensitive(jsonencode(snowflake_network_rule.pipeline["tickets_api"].value_list)) == jsonencode(["api.example.com:443", "auth.example.com:443", "stage.example.com:443"])
+    error_message = "tickets_api hosts"
+  }
+  assert {
+    condition     = nonsensitive(jsonencode(snowflake_network_rule.pipeline["orders_csv"].value_list)) == jsonencode(["auth.example.com:443", "orders-bucket.example.com:443", "stage.example.com:443"])
+    error_message = "orders_csv hosts"
+  }
+  assert {
+    condition     = issensitive(snowflake_network_rule.pipeline["orders_csv"].value_list)
+    error_message = "plan logs are public, so the hosts must be hidden"
+  }
+}
+
+run "egress_stays_visible_without_extra_hosts" {
+  command = plan
+
+  assert {
+    condition     = !issensitive(snowflake_network_rule.pipeline["orders_csv"].value_list)
+    error_message = "a reviewer must see the hosts in the plan"
+  }
+}
+
+run "extra_egress_url_is_rejected" {
+  command = plan
+
+  variables {
+    extra_egress_hosts = ["ok.example.com", "https://stage.example.com"]
+  }
+
+  expect_failures = [var.extra_egress_hosts]
+}
+
+run "extra_egress_inner_wildcard_is_rejected" {
+  command = plan
+
+  variables {
+    extra_egress_hosts = ["ok.example.com", "stage.*.example.com"]
+  }
+
+  expect_failures = [var.extra_egress_hosts]
+}
+
+run "extra_egress_port_is_rejected" {
+  command = plan
+
+  variables {
+    extra_egress_hosts = ["ok.example.com", "stage.example.com:65536"]
+  }
+
+  expect_failures = [var.extra_egress_hosts]
+}
+
+run "extra_egress_newline_is_rejected" {
+  command = plan
+
+  variables {
+    extra_egress_hosts = ["ok.example.com", "stage.example.com\n"]
+  }
+
+  expect_failures = [var.extra_egress_hosts]
+}
+
+run "extra_egress_empty_is_rejected" {
+  command = plan
+
+  variables {
+    extra_egress_hosts = ["ok.example.com", ""]
+  }
+
+  expect_failures = [var.extra_egress_hosts]
+}
+
 # Applies against the mock to check references between computed names.
 run "wiring" {
   override_resource {
@@ -272,7 +353,7 @@ run "edge_values_are_accepted" {
   }
 
   assert {
-    condition     = length(snowflake_task.pipeline) == 2 && snowflake_task.pipeline["a"].user_task_timeout_ms == 604800000
+    condition     = length(snowflake_task.pipeline) == 2 && snowflake_task.pipeline["a"].user_task_timeout_ms == 172800000
     error_message = "valid schedules, hosts and the longest timeout"
   }
 }
@@ -396,6 +477,18 @@ run "platform_dataset" {
   }
 }
 
+run "public_dataset" {
+  command = plan
+  variables {
+    pipelines_path = "tests/fixtures/public_dataset"
+  }
+  expect_failures = [terraform_data.validate_pipelines]
+  assert {
+    condition     = join("\n", local.pipeline_errors) == join("\n", [for f in ["p", "q", "r"] : "${f}.yaml: 'dataset' must not be PUBLIC, which the loader role does not own"])
+    error_message = join("\n", local.pipeline_errors)
+  }
+}
+
 run "wrong_types" {
   command = plan
   variables {
@@ -427,7 +520,7 @@ run "bad_values" {
     condition = toset(local.pipeline_errors) == toset(flatten([for f in ["p", "q"] : [
       "${f}.yaml: 'schedule' must be five cron fields and a time zone, such as 0 2 * * * UTC",
       "${f}.yaml: 'dataset' must not be empty",
-      "${f}.yaml: 'timeout_minutes' must be a whole number from 1 to 10080 (7 days)",
+      "${f}.yaml: 'timeout_minutes' must be a whole number from 1 to 2880 (2 days)",
       "${f}.yaml: 'egress' must be a non-empty list of hosts such as api.example.com:443 or *.example.com, without https://, and ports up to 65535",
       "${f}.yaml: 'secrets' must be a list of names made of lower-case letters, digits and underscores",
     ]]))
@@ -514,7 +607,7 @@ run "too_long" {
   }
   expect_failures = [terraform_data.validate_pipelines]
   assert {
-    condition     = join("\n", local.pipeline_errors) == "p.yaml: 'timeout_minutes' must be a whole number from 1 to 10080 (7 days)"
+    condition     = join("\n", local.pipeline_errors) == "p.yaml: 'timeout_minutes' must be a whole number from 1 to 2880 (2 days)"
     error_message = join("\n", local.pipeline_errors)
   }
 }

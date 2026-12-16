@@ -35,6 +35,9 @@ locals {
   }
   pipeline_required_keys = ["type", "schedule", "dataset", "egress", "source"]
 
+  # Matches a host as a JSON string; also used for var.extra_egress_hosts.
+  egress_host_pattern = "^\"(\\*\\.)?[0-9A-Za-z.-]+(:[0-9]+)?\"$"
+
   # Problems per file. The value checks use try(..., false) because a missing key
   # or a wrong type is already reported by the lists before them.
   pipeline_file_errors = {
@@ -69,12 +72,15 @@ locals {
           "'dataset' must not be the platform schema ${local.platform_schema}" = try(
             replace(lower(doc.dataset), "/[^a-z0-9]/", "") == replace(lower(local.platform_schema), "_", ""), false
           )
-          "'timeout_minutes' must be a whole number from 1 to 10080 (7 days)" = try(
-            local.pipeline_types[file].timeout_minutes == "number" && (doc.timeout_minutes < 1 || doc.timeout_minutes > 10080 || doc.timeout_minutes != floor(doc.timeout_minutes)), false
+          # dlt would find the existing schema, where the loader role can't create tables.
+          "'dataset' must not be PUBLIC, which the loader role does not own" = try(lower(trimspace(doc.dataset)) == "public", false)
+          # Snowflake's STATEMENT_TIMEOUT_IN_SECONDS is 2 days by default, and the lower of the two limits wins.
+          "'timeout_minutes' must be a whole number from 1 to 2880 (2 days)" = try(
+            local.pipeline_types[file].timeout_minutes == "number" && (doc.timeout_minutes < 1 || doc.timeout_minutes > 2880 || doc.timeout_minutes != floor(doc.timeout_minutes)), false
           )
           "'egress' must be a non-empty list of hosts such as api.example.com:443 or *.example.com, without https://, and ports up to 65535" = try(
             local.pipeline_types[file].egress == "list" && (length(doc.egress) == 0 || !alltrue([
-              for host in doc.egress : can(regex("^\"(\\*\\.)?[0-9A-Za-z.-]+(:[0-9]+)?\"$", jsonencode(host))) && try(tonumber(split(":", host)[1]), 0) <= 65535
+              for host in doc.egress : can(regex(local.egress_host_pattern, jsonencode(host))) && try(tonumber(split(":", host)[1]), 0) <= 65535
             ])), false
           )
           "'secrets' must be a list of names made of lower-case letters, digits and underscores" = try(
@@ -176,12 +182,18 @@ resource "terraform_data" "validate_pipelines" {
 resource "snowflake_network_rule" "pipeline" {
   for_each = local.pipelines
 
-  database   = snowflake_schema.platform.database
-  schema     = snowflake_schema.platform.name
-  name       = "${each.value.task}_EGRESS"
-  mode       = "EGRESS"
-  type       = "HOST_PORT"
-  value_list = each.value.egress
+  database = snowflake_schema.platform.database
+  schema   = snowflake_schema.platform.name
+  name     = "${each.value.task}_EGRESS"
+  mode     = "EGRESS"
+  type     = "HOST_PORT"
+
+  # A set, so duplicates disappear. Extra hosts are sensitive and hide the whole
+  # list in plans. Indexing, unlike a conditional, leaves it visible without them.
+  value_list = [
+    each.value.egress,
+    concat(each.value.egress, var.extra_egress_hosts),
+  ][nonsensitive(length(var.extra_egress_hosts)) == 0 ? 0 : 1]
 
   depends_on = [terraform_data.validate_pipelines]
 }
