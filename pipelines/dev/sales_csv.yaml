@@ -1,0 +1,15 @@
+# Example: CSV files in S3. Replace the bucket, region and egress host with your own.
+type: csv
+enabled: false
+schedule: "0 2 * * * UTC"
+dataset: sales
+timeout_minutes: 60
+egress: ["example-bucket.s3.eu-west-2.amazonaws.com:443"]
+secrets: [aws_access_key_id, aws_secret_access_key]
+source:
+  bucket_url: s3://example-bucket/sales
+  region_name: eu-west-2 # must match the region in egress
+  files:
+    - table: orders
+      glob: "orders/*.csv"
+      write_disposition: append

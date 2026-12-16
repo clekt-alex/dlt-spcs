@@ -566,3 +566,15 @@ run "missing_default_folder" {
     error_message = join("\n", local.pipeline_errors)
   }
 }
+
+# The real folder, so a broken pipeline file fails here as well as in a plan.
+run "dev_pipelines_are_valid" {
+  command = plan
+  variables {
+    pipelines_path = "../pipelines/dev"
+  }
+  assert {
+    condition     = length(snowflake_task.pipeline) == length(fileset("../pipelines/dev", "*.yaml"))
+    error_message = "one task per file in pipelines/dev"
+  }
+}
