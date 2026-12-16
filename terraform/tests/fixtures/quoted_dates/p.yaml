@@ -1,0 +1,5 @@
+type: custom
+schedule: "0 2 * * * UTC"
+dataset: hello
+egress: ["api.example.com"]
+source: { module: hello, date: "2024-01-01", datetime: "2024-01-01 10:00:00", timestamp: "2024-01-01T00:00:00Z", fraction: "2024-01-01T10:00:00.5+01:00" }

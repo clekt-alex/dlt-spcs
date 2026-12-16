@@ -1,0 +1,30 @@
+[project]
+name = "dlt-spcs"
+version = "0.1.0"
+requires-python = "==3.14.*"
+dependencies = [
+    "dlt[snowflake,s3,az]==1.33.0",
+    "pandas==3.1.2",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "dlt[duckdb]==1.33.0",
+    { include-group = "tfstate" },
+]
+# For scripts/tfstate.py only.
+tfstate = [
+    "cryptography>=51",
+]
+
+[tool.uv]
+package = false
+environments = [
+    "sys_platform == 'win32' and platform_python_implementation == 'CPython'",
+    "sys_platform == 'linux' and platform_python_implementation == 'CPython'",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["runner", "scripts"]
+testpaths = ["runner/tests", "scripts/tests"]

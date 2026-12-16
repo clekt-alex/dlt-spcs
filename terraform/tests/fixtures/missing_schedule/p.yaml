@@ -1,0 +1,4 @@
+type: custom
+dataset: hello
+egress: ["api.example.com"]
+source: { module: hello }

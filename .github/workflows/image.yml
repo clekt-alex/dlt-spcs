@@ -1,0 +1,175 @@
+name: image
+
+on:
+  pull_request:
+    paths: &paths
+      - "runner/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".dockerignore"
+      - ".github/workflows/image.yml"
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Terraform environment, such as dev; the job runs in GitHub environment snowflake-image-<name>
+        default: dev
+        type: string
+
+permissions: {}
+
+# Never cancel a push that is in progress; PR runs can be superseded.
+concurrency:
+  group: image-${{ inputs.environment || 'dev' }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE_NAME: dlt-runner
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      tests: ${{ steps.tests.outcome }}
+      build: ${{ steps.build.outcome }}
+      contents: ${{ steps.contents.outcome }}
+      imports: ${{ steps.imports.outcome }}
+      start: ${{ steps.start.outcome }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.16"
+
+      - name: Run tests
+        id: tests
+        run: uv run --locked pytest
+
+      # Local secrets files must never reach the image; the build context should drop them.
+      - name: Create dummy secrets files
+        run: |
+          # The Dockerfile copies only runner/dlt_runner and runner/custom, so plant files
+          # there too: only .dockerignore keeps them out of the build context.
+          for d in .dlt runner/.dlt runner/dlt_runner/.dlt runner/custom/.dlt; do
+            mkdir -p "$d"
+            echo 'dummy = "x"' > "$d/secrets.toml"
+          done
+
+      - name: Build image
+        id: build
+        run: docker build --platform linux/amd64 -f runner/Dockerfile -t "$IMAGE_NAME:$GITHUB_SHA" .
+
+      - name: Check the image runs as non-root and holds no .dlt folder or secrets
+        id: contents
+        run: |
+          uid=$(docker run --rm --entrypoint id "$IMAGE_NAME:$GITHUB_SHA" -u)
+          if [ "$uid" = "0" ]; then
+            echo "::error::image runs as root"
+            exit 1
+          fi
+          # dlt ships a .dlt template inside site-packages, so skip /app/.venv.
+          found=$(docker run --rm --entrypoint find "$IMAGE_NAME:$GITHUB_SHA" /app -path /app/.venv -prune -o \( -name .dlt -o -name secrets.toml \) -print) || {
+            echo "::error::find failed"
+            exit 1
+          }
+          if [ -n "$found" ]; then
+            echo "::error::a .dlt folder or secrets.toml was copied into the image"
+            echo "$found"
+            exit 1
+          fi
+
+      - name: Check dlt, dlt_runner and custom import
+        id: imports
+        run: |
+          docker run --rm --entrypoint python "$IMAGE_NAME:$GITHUB_SHA" -c \
+            "import dlt, dlt_runner, custom; assert dlt.__version__ == '1.33.0', dlt.__version__"
+
+      - name: Check the image starts and reports a missing PIPELINE_CONFIG
+        id: start
+        run: |
+          if output=$(docker run --rm "$IMAGE_NAME:$GITHUB_SHA" 2>&1); then
+            echo "::error::container exited 0 without PIPELINE_CONFIG"
+            exit 1
+          fi
+          echo "$output" | grep -q "PIPELINE_CONFIG" || {
+            echo "::error::error output does not name PIPELINE_CONFIG"
+            exit 1
+          }
+
+  comment:
+    needs: build
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    permissions:
+      pull-requests: write
+    uses: ./.github/workflows/pr-comment.yml
+    with:
+      workflow: image
+      # A job that never started has no outputs, so its own result is shown.
+      results: |
+        Python tests: ${{ needs.build.outputs.tests || needs.build.result }}
+        Image build: ${{ needs.build.outputs.build || needs.build.result }}
+        Non-root user, no secrets: ${{ needs.build.outputs.contents || needs.build.result }}
+        Python imports: ${{ needs.build.outputs.imports || needs.build.result }}
+        Container start: ${{ needs.build.outputs.start || needs.build.result }}
+
+  push:
+    needs: build
+    if: >-
+      github.event_name != 'pull_request'
+      && github.ref == 'refs/heads/main'
+      && vars.SNOWFLAKE_PUSH_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # The Snowflake user trusts repo:<github_repository>:environment:snowflake-image-<environment>,
+    # with the Terraform variables; github_repository is owner/name or owner@<id>/name@<id>.
+    environment: snowflake-image-${{ inputs.environment || 'dev' }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build image
+        run: docker build --platform linux/amd64 -f runner/Dockerfile -t "$IMAGE_NAME:$GITHUB_SHA" .
+
+      - uses: snowflakedb/snowflake-actions@39282d1b227a23e62b8bf4884d424eee3f64b123 # v3.5.3
+        with:
+          use-oidc: true
+          cli-version: "3.36.0"
+
+      # Logs are public and GitHub masks only whole secret values, so mask the parts too.
+      - name: Mask registry host and account name
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          IMAGE_REPOSITORY_URL: ${{ secrets.IMAGE_REPOSITORY_URL }}
+        run: |
+          host="${IMAGE_REPOSITORY_URL%%/*}"
+          account="${SNOWFLAKE_ACCOUNT,,}"
+          for value in "$host" "$account" "${account//_/-}"; do
+            if [ -n "$value" ]; then
+              echo "::add-mask::$value"
+            fi
+          done
+
+      - name: Log in to the Snowflake image registry
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+        run: snow spcs image-registry login -x
+
+      - name: Tag and push
+        env:
+          IMAGE_REPOSITORY_URL: ${{ secrets.IMAGE_REPOSITORY_URL }}
+        run: |
+          docker tag "$IMAGE_NAME:$GITHUB_SHA" "$IMAGE_REPOSITORY_URL/$IMAGE_NAME:$GITHUB_SHA"
+          docker push --quiet "$IMAGE_REPOSITORY_URL/$IMAGE_NAME:$GITHUB_SHA"
+          echo "Pushed tag: $IMAGE_NAME:$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"

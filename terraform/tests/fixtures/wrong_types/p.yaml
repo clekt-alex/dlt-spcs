@@ -1,0 +1,8 @@
+type: [csv]
+enabled: "true"
+schedule: 5
+dataset: 123
+timeout_minutes: "60"
+egress: api.example.com
+secrets: access_token
+source: [module]

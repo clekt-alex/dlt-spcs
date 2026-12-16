@@ -1,0 +1,407 @@
+# dlt-spcs
+
+Runs [dlt](https://dlthub.com/docs) pipelines inside Snowflake. Each pipeline is one YAML file. It can load CSV files from S3 or Azure, call a REST API, or run custom Python.
+
+1. You add `pipelines/<environment>/<name>.yaml`.
+2. Terraform turns the file into a scheduled Snowflake task, with its own secrets and a list of hosts it may reach.
+3. GitHub Actions builds one container image, shared by all pipelines, and pushes it to a Snowflake image repository.
+4. On schedule, the task starts the image as a job in a compute pool. The job reads its config, loads the data and exits.
+
+## Status
+
+Tested with local data and a mocked Snowflake provider. It has not yet run against a real Snowflake account, S3 or Azure, so treat the deployment steps as unproven until someone has completed them once.
+
+## Prerequisites
+
+- Terraform 1.14 or later.
+- [uv](https://docs.astral.sh/uv/), for the Python tests. Docker is not needed locally.
+- A Snowflake user with `ACCOUNTADMIN`, or an equivalent role named in the `admin_role` variable.
+- A Snowflake account that allows external access integrations. Trial accounts don't by default; Snowflake has to enable them.
+- Admin rights on the GitHub repository, to create the environments and their secrets.
+- The [GitHub CLI](https://cli.github.com/), used to clone the repository and in later steps:
+
+```powershell
+gh auth login
+gh repo clone <owner>/<repo>
+cd <repo>
+```
+
+### Python on Windows ARM64
+
+Use an x64 Python 3.14, because the locked version of `snowflake-connector-python` has no ARM64 wheel for Windows. A uv released before the final Python 3.14 may only offer a release candidate. These commands fetch the final version through a newer uv, from the repository root:
+
+```powershell
+uvx uv@0.13.16 python install cpython-3.14-windows-x86_64-none
+uv venv --clear --python cpython-3.14-windows-x86_64-none
+uv sync
+```
+
+## Snowflake login for Terraform
+
+The organization, account and user names go in the `.tfvars` file. Credentials come from environment variables, which you set in the PowerShell session that runs Terraform. Prefer a key pair or browser login to a password.
+
+Key pair, after [registering the public key](https://docs.snowflake.com/en/user-guide/key-pair-auth) on your user:
+
+```powershell
+$env:SNOWFLAKE_AUTHENTICATOR = "SNOWFLAKE_JWT"
+$env:SNOWFLAKE_PRIVATE_KEY = (Get-Content -Raw "$HOME\.ssh\snowflake_key.p8").Trim()
+$env:SNOWFLAKE_PRIVATE_KEY_PASSPHRASE = "<passphrase>"   # only for an encrypted key
+```
+
+Browser, if your account has single sign-on:
+
+```powershell
+$env:SNOWFLAKE_AUTHENTICATOR = "EXTERNALBROWSER"
+```
+
+Terraform logs in twice with these credentials: once as the admin role and once as the loader role, which owns the tasks. A browser login may therefore prompt more than once.
+
+## First deployment
+
+The examples use an environment called `dev` with the prefix `DEV`. Keep the quotes around arguments that contain a dot, because PowerShell splits them otherwise.
+
+### 1. Prepare the workspace
+
+The workspace name must equal `environment` in the `.tfvars` file.
+
+```powershell
+cd terraform
+terraform init
+terraform workspace new dev
+Copy-Item environments/dev.tfvars.example environments/dev.tfvars
+```
+
+Edit `environments/dev.tfvars`, which Git ignores. Choose `name_prefix` with care and don't change it after the first deployment: Terraform would recreate the secrets and the image repository, and their values and images would be lost. `image_tag` has no default and no image exists yet, so leave the placeholder `0000000`. A pipeline with `enabled: false` never tries to use it unless you run its task by hand.
+
+Before you set `github_repository`, create and restrict the GitHub environment `snowflake-image-dev`, as described in steps 1 and 2 of the [GitHub setup](#github-setup). Terraform creates a Snowflake user that trusts this environment by name. If it doesn't exist, GitHub creates it on first use without any protection, and anyone with write access could then log in from any branch.
+
+Set `github_repository` to the value this prints:
+
+```powershell
+$repo = "<owner>/<repo>"
+$prefix = (gh api "repos/$repo/actions/oidc/customization/sub" | ConvertFrom-Json).sub_claim_prefix
+if ($prefix) { $prefix -replace '^repo:', '' } else { $repo }
+```
+
+Repositories created after July 15, 2026 print `owner@<id>/name@<id>`, and older ones normally print `owner/name`. If GitHub returns no prefix, the command prints the plain name. Snowflake compares this value with GitHub's login token, so a mismatch makes the image push fail at login. Without `github_repository`, Terraform doesn't create the user that pushes the image.
+
+The other variables are optional:
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `reader_roles` | `[]` | Existing roles, such as an analyst role, that may read the loaded data. They get access to the database and to schemas, tables and views created after the grant, but not to a warehouse. |
+| `create_database` | `true` | Creates `<name_prefix>_DLT`. If `false`, set `database_name` to an existing database. Two environments can't share one, because both would use the schema `DLT_PLATFORM`. |
+| `create_warehouse` | `true` | Creates the X-Small warehouse `<name_prefix>_DLT_WH`. If `false`, set `warehouse_name` to an existing one. |
+| `max_nodes` | `1` | Maximum nodes in the compute pool that runs the jobs. |
+| `extra_egress_hosts` | `[]` | Hosts that every pipeline may reach, in addition to its own list. See [below](#if-a-job-cant-reach-snowflakes-stage). |
+
+Both example pipelines in `pipelines/dev` will be created too, switched off. Delete `sales_csv.yaml` if you don't want it.
+
+### 2. Create the loader role
+
+Do this once per environment.
+
+```powershell
+terraform apply "-var-file=environments/dev.tfvars" "-target=snowflake_grant_account_role.loader_to_admin"
+```
+
+The second login uses the loader role and connects as soon as it starts, so that role has to exist first. Terraform warns that the plan is incomplete, which is expected here.
+
+### 3. Create everything else
+
+```powershell
+terraform apply "-var-file=environments/dev.tfvars"
+```
+
+### 4. Build and push the image
+
+Finish the [GitHub setup](#github-setup), then run the workflow from `main`. The workflow file must already be merged there.
+
+```powershell
+gh workflow run image.yml --ref main -f environment=dev
+```
+
+The job summary shows `Pushed tag: dlt-runner:<commit SHA>`. Put the SHA in `image_tag` and repeat the apply from step 3.
+
+### 5. Set the secrets
+
+See [Secrets](#secrets) for the command. Every secret listed in a pipeline file needs a value before that pipeline can run.
+
+### 6. Test, then switch on
+
+[Run the task by hand](#running-and-checking-a-pipeline) and check the result. Then set `enabled: true` in the pipeline file and apply again.
+
+### Coming back later
+
+In a new PowerShell session, set the [login variables](#snowflake-login-for-terraform) again and select the workspace before you apply:
+
+```powershell
+cd terraform
+terraform workspace select dev
+terraform apply "-var-file=environments/dev.tfvars"
+```
+
+### Adding a second environment
+
+For `prod`, say, create the folder `pipelines/prod` with its pipeline files and a GitHub environment `snowflake-image-prod`, restricted to `main`, with its own two secrets. Then follow the steps above with a new workspace `prod` and a file `environments/prod.tfvars`, which needs its own `environment` and `name_prefix`. The targeted apply in step 2 is needed again. Each environment has its own image repository, so run the workflow with `-f environment=prod` too. To deploy it from GitHub as well, repeat [that section](#deploying-from-github) with `snowflake-terraform-prod`, and start `deploy.yml` with `-f environment=prod`: merges deploy only `dev`.
+
+Environments can share a Snowflake account, with a different `name_prefix` each, or use different accounts, since each `.tfvars` file and GitHub environment holds its own account. Sharing one doesn't isolate them: the deploy login of either is an admin of the whole account.
+
+## GitHub setup
+
+This covers the image push. Do steps 1 and 2 before Terraform creates the Snowflake user, and step 3 after the first deployment. Running Terraform from GitHub is [separate and optional](#deploying-from-github).
+
+The push uses GitHub's short-lived OIDC token. No Snowflake key or password is stored in GitHub.
+
+Protect `main` before you enable pushes or deployments: under Settings > Rules > Rulesets, require a pull request and passing checks. Whatever reaches `main` is built, pushed and, if you enable it, deployed. `terraform` and `image` run only when their files change, and a required check that never starts blocks the merge, so make a check required only if it runs on every pull request you expect.
+
+1. Under Settings > Environments, create an environment named `snowflake-image-<environment>` after the Terraform `environment`, here `snowflake-image-dev`.
+2. In that environment, under "Deployment branches and tags", choose selected branches and allow only `main`. Never delete or rename the environment while its Snowflake user exists, because GitHub would recreate it without this rule.
+3. From the `terraform` folder, add two environment secrets and one repository variable:
+
+```powershell
+gh secret set SNOWFLAKE_ACCOUNT --env snowflake-image-dev --body "<organization_name>-<account_name>"
+gh secret set IMAGE_REPOSITORY_URL --env snowflake-image-dev --body "$(terraform output -raw image_repository_url)"
+gh variable set SNOWFLAKE_PUSH_ENABLED --body "true"
+```
+
+`SNOWFLAKE_ACCOUNT` is the two names from your `.tfvars` file joined by a hyphen, without `.snowflakecomputing.com`. This query returns it:
+
+```sql
+SELECT CURRENT_ORGANIZATION_NAME() || '-' || CURRENT_ACCOUNT_NAME();
+```
+
+The workflow runs on its own only for changes to `runner/`, `pyproject.toml`, `uv.lock`, `.dockerignore` or the workflow file. Pull requests that touch these build and test the image but never push it; merging to `main` also pushes it to `dev`. Other commits have no image, so don't use their SHA as a tag. For another environment, or to build the current `main` regardless of what changed, start the workflow by hand. Its `environment` input is the short name, such as `dev`.
+
+## Deploying from GitHub
+
+The `deploy` workflow runs Terraform after a merge to `main` that changes `terraform/` or `pipelines/`. It plans, waits for approval, then applies exactly that plan. It is off until you enable it, and it has not yet run against a real account.
+
+State is kept on a branch called `terraform-state`, one encrypted file per environment. The plan passed between the two jobs is encrypted too.
+
+### Enabling it
+
+The first deployment stays manual, because it creates the user that the workflow logs in as. Finish the steps above, then continue from the `terraform` folder with the `dev` workspace selected. Keep the order of the first two steps: the user has admin rights, and only the environment's rules decide who can log in as it.
+
+1. Under Settings > Environments, create `snowflake-terraform-dev`. Allow only the `main` branch for now and add yourself or a colleague under "Required reviewers". If you are the only reviewer, leave "Prevent self-review" off. Repository admins can skip the approval by default, which can be turned off in the environment's settings.
+2. Add `github_deploy = true` to `environments/dev.tfvars` and apply. `github_repository` must be set. This creates the service user `DEV_DLT_DEPLOY` with your `admin_role`. From now on, never delete or rename the GitHub environment while this user exists. GitHub would recreate it without protection, and anyone with write access could log in as that admin.
+3. Create a key, a separate one for each environment. Save it in a password manager before going on.
+
+```powershell
+$env:TFSTATE_KEY = uv run --only-group tfstate ../scripts/tfstate.py new-key
+$env:TFSTATE_KEY
+```
+
+4. Store the state for the first time, which also creates the branch:
+
+```powershell
+uv run --only-group tfstate ../scripts/tfstate.py push --environment dev
+```
+
+5. Add the settings and switch the workflow on:
+
+```powershell
+$env:TFSTATE_KEY | gh secret set TFSTATE_KEY --env snowflake-terraform-dev
+Get-Content -Raw environments/dev.tfvars | gh secret set TFVARS --env snowflake-terraform-dev
+gh variable set IMAGE_TAG --env snowflake-terraform-dev --body "<commit SHA of the image>"
+gh variable set SNOWFLAKE_DEPLOY_ENABLED --body "true"
+```
+
+The workflow replaces `user` and `image_tag` from the file with the deploy user and `IMAGE_TAG`. Everything else comes from `TFVARS`, so set that secret again whenever you change the file. Keep each list in the file on one line: GitHub masks every line of a secret, and a line with only `]` would blank out that character throughout the plan. To roll out a new image, change `IMAGE_TAG` and run `gh workflow run deploy.yml --ref main -f environment=dev`.
+
+### Approving a run
+
+GitHub asks for approval twice, before the plan and before the apply, because both jobs use the same environment. The first approval is the important one, because the plan job already logs in with full admin rights and runs whatever is on `main`. Before you give it, check the commit and everything merged since the last deployment. Before the second, read the plan in the log of the `plan` job. Reject it if it wants to create objects that should already exist, since that can mean it started from an old state. When nothing has changed, there is no second request.
+
+A waiting run blocks later ones for that environment. Reject it if you don't want it. Don't cancel an apply that is running. Terraform is asked to stop and save its state, but GitHub allows it only about ten seconds. An apply that takes longer than 50 minutes is stopped the same way, with five minutes to finish.
+
+If an apply fails, the state is still stored. Fix the cause and start a new run; the old plan is refused once the state has changed.
+
+### Plans on pull requests
+
+The `terraform-plan` workflow shows what a pull request would change in `dev` before it is merged. It runs when the pull request changes `terraform/` or `pipelines/`, logs in as the same deploy user, and never applies anything or stores state. It has not yet run against a real account.
+
+`SNOWFLAKE_DEPLOY_ENABLED` switches it on together with `deploy`. The environment must also accept pull requests: in `snowflake-terraform-dev`, under "Deployment branches and tags", add a branch rule `refs/pull/*/merge` next to `main`. Do this for `dev` only. Without the rule GitHub refuses to start the job, and the check fails. Plans also need the state that `dev`'s first deployment stores, so they fail until you have finished the steps above.
+
+Every plan waits for a reviewer, and so does every new commit, which cancels the plan before it. Approving runs code that nobody has merged, with the admin login, `TFVARS` and the state key within its reach. It could change the Snowflake account or copy those secrets, whatever the workflow file says, because that file comes from the pull request too. The approval is the real protection. Read the whole diff first, including changes under `.github/` and `scripts/`, and check that the run is for the commit you read.
+
+The plan's log is public, like that of a deployment. The pull request comment gets only the counts, such as "2 to add, 1 to change, 0 to destroy", and a link to the run. A replaced object counts once as added and once as destroyed, as in Terraform's own summary. Three zeros mean that only outputs or addresses in the state change.
+
+Until a plan finishes, the comment has no row for it. A rejected plan is shown as not run. If you cancel the run yourself, no row is added. The plan uses `main` as it was when the commit was pushed and the stored state at the time of approval, so the plan made after the merge can differ. A waiting plan doesn't hold up deployments or other checks. It blocks the merge only if you make it a required check, which is best avoided. Reject plans you no longer need; closing the pull request doesn't cancel them.
+
+Pull requests from forks and Dependabot get no plan.
+
+### Working locally afterwards
+
+Pull first and push straight after, with `TFSTATE_KEY` set in the session:
+
+```powershell
+uv run --only-group tfstate ../scripts/tfstate.py pull --environment dev
+terraform apply "-var-file=environments/dev.tfvars"
+uv run --only-group tfstate ../scripts/tfstate.py push --environment dev
+```
+
+Keep `image_tag` in your file equal to `IMAGE_TAG`, or a local apply changes the image back. Switch `github_deploy` off only from your own machine: the workflow would be deleting the user it is logged in as.
+
+If the workflow couldn't store the state, it attaches it to the run, encrypted, as `unpushed-state`. Don't approve another run until you have put it in place and pushed it:
+
+```powershell
+gh run download <run id> -n unpushed-state
+uv run --only-group tfstate ../scripts/tfstate.py restore dev.tfstate.enc --environment dev
+uv run --only-group tfstate ../scripts/tfstate.py push --environment dev
+```
+
+`restore` refuses to replace a local state that is newer or belongs to another deployment, and `push` refuses if the stored state has changed since that run.
+
+### Limits
+
+- The deploy user holds `admin_role`, which is `ACCOUNTADMIN` by default, in the plan job as well as the apply job. Anyone who can change `main` and get a run approved can do anything in the account. For `dev`, once [pull requests may plan](#plans-on-pull-requests), an approved pull request is enough. Snowflake checks only the repository and environment name, so the branch rules and the reviewers are what protect it.
+- In a public repository the plan and apply logs are public. The organization and account names are masked; role, database and pipeline names are not, and a Snowflake error message may show more.
+- Nothing locks the state against a local apply. If two people apply from the same state, the second push is refused, whatever its serial number, and someone has to compare the two by hand. `pull` and `push` note which stored file the local state came from in `terraform.tfstate.pulled`, next to the state. If that file is missing, `push` refuses too and says how to continue.
+- Without the key, the stored state can't be read. Unless a local copy survives, every object has to be imported again.
+- Each stored file names its environment, so one environment's state is refused in another. An older state of the same environment, put back by someone with write access to the branch, would still be accepted.
+- The branch keeps old versions. Changing the key doesn't protect those, so a leaked key exposes them.
+- A Snowflake network policy that blocks GitHub's runners also blocks this workflow.
+
+## Adding a pipeline
+
+Create `pipelines/<environment>/<name>.yaml` and apply. The file name is the pipeline name: lower-case letters, digits and single underscores, starting with a letter. CSV and API pipelines need no new image.
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `type` | yes | `csv`, `api` or `custom` |
+| `schedule` | yes | Five cron fields and a time zone, such as `"0 2 * * * UTC"` |
+| `dataset` | yes | Target schema, created by dlt. It must be new or owned by the loader role, and can't be `DLT_PLATFORM` or `PUBLIC`. |
+| `egress` | yes | Hosts the job may reach, such as `api.example.com:443` or `*.example.com`. At least one, without `https://`. |
+| `source` | yes | Settings for the type, described below |
+| `secrets` | no | Secret names: lower-case letters, digits and underscores. Default: none. |
+| `enabled` | no | Whether the schedule runs. Default: `false`. |
+| `timeout_minutes` | no | Whole number from 1 to 2880 (2 days). Default: 60. |
+
+Unknown keys are rejected. Quote dates and times, and don't use two dollar signs in a row. Write `${name}` anywhere in `source` to insert the value of a listed secret when the job starts. Never put a password, key or token directly in `source`: it would end up in Git, in the Terraform state and in the task definition.
+
+Two days is also Snowflake's default limit for a single statement, `STATEMENT_TIMEOUT_IN_SECONDS`. If your account, user or warehouse has a lower value, that one applies.
+
+Anyone who can read the repository can read the host and bucket names in its pipeline files. In a public repository, that is everyone.
+
+### csv
+
+See [`sales_csv.yaml`](pipelines/dev/sales_csv.yaml).
+
+| Setting | Meaning |
+| --- | --- |
+| `bucket_url` | `s3://`, `az://` or `abfss://` address |
+| `region_name` | S3 only. The bucket's region, which decides the egress host (see below). |
+| `azure_storage_account_name` | Azure only, required |
+| `files` | List of tables to load |
+
+Each entry in `files` needs `table`, `glob` and a `write_disposition` of `append`, `replace` or `merge`. `merge` also needs `primary_key`. With `append` and `merge`, a run reads only files modified since the last one. `replace` reads every matching file, and fails if there are none.
+
+The secret names are fixed:
+
+- S3: `aws_access_key_id` and `aws_secret_access_key`. The egress host is `<bucket>.s3.<region>.amazonaws.com:443`, except in `us-east-1`, where it is `<bucket>.s3.amazonaws.com:443`.
+- Azure: `azure_storage_account_key`. The egress host should be `<account>.blob.core.windows.net:443`; this comes from reading the client library, not from a test.
+
+### api
+
+`source` is passed unchanged to dlt's [REST API source](https://dlthub.com/docs/dlt-ecosystem/verified-sources/rest_api/basic), after secrets are filled in. See [`github_api.yaml`](pipelines/dev/github_api.yaml).
+
+### custom
+
+Set `module` in `source` to the name of a Python file in `runner/custom/`. Any other settings in `source` are yours to define. The file provides one function:
+
+```python
+def build(config, secrets):
+    """config is the source section, secrets maps names to values; return a dlt source."""
+```
+
+Custom code is part of the image, so a change needs a new image and a new `image_tag`. The code can read its secrets in plain text. Review it accordingly.
+
+## Secrets
+
+Terraform creates each secret with the value `REPLACE_ME` and never changes it afterwards, which keeps real values out of the Terraform state. A job refuses to start while a placeholder remains. Secret objects are named `<PIPELINE>__<SECRET>`, in upper case with two underscores:
+
+```sql
+USE ROLE ACCOUNTADMIN;  -- or your admin_role
+ALTER SECRET DEV_DLT.DLT_PLATFORM.GITHUB_API__ACCESS_TOKEN
+  SET SECRET_STRING = '<token>';
+```
+
+## Running and checking a pipeline
+
+Tasks are named `DLT_<PIPELINE>`, and `terraform output task_names` lists them in full. A task can be run by hand while it is switched off:
+
+```sql
+EXECUTE TASK DEV_DLT.DLT_PLATFORM.DLT_GITHUB_API;
+```
+
+The command returns before the run finishes. Check the outcome with:
+
+```sql
+SELECT name, state, error_message, scheduled_time, completed_time
+FROM TABLE(DEV_DLT.INFORMATION_SCHEMA.TASK_HISTORY(TASK_NAME => 'DLT_GITHUB_API'))
+ORDER BY scheduled_time DESC;
+```
+
+The runner exits with an error when a load fails. Whether Snowflake then shows the task as `FAILED` is not confirmed, so check the logs and the loaded tables as well until it is.
+
+The job is named after the task with `_JOB` added. To read its last 200 log lines:
+
+```sql
+SELECT SYSTEM$GET_SERVICE_LOGS('DEV_DLT.DLT_PLATFORM.DLT_GITHUB_API_JOB', 0, 'runner', 200);
+```
+
+This works during a run and for a short time after it. Later, try the logs that Snowflake saved to the account's event table, which covers the last day by default:
+
+```sql
+SELECT * FROM TABLE(DEV_DLT.DLT_PLATFORM.DLT_GITHUB_API_JOB!SPCS_GET_LOGS());
+```
+
+Each run replaces the previous job.
+
+### If a job can't reach Snowflake's stage
+
+dlt uploads files to Snowflake's internal stage before loading them. The container may need an egress rule for the stage's host; this is untested. If a load fails while uploading, find the host with:
+
+```sql
+SELECT value:type::STRING AS type, value:host::STRING AS host, value:port::STRING AS port
+FROM TABLE(FLATTEN(INPUT => PARSE_JSON(SYSTEM$ALLOWLIST())))
+WHERE value:type::STRING = 'STAGE';
+```
+
+Add it to the `.tfvars` file as `extra_egress_hosts = ["<host>:443"]` and apply. Don't put it in a pipeline file, which may be public. Plans then hide the host lists of all network rules, and the deploy workflow masks these hosts in its logs.
+
+## Things to know
+
+- Renaming a pipeline file recreates its secrets as placeholders, so set them again before the next run. It also loses the load history, which dlt stores under the pipeline name. The next run starts from the beginning: `append` tables load every matching file again and end up with duplicate rows, and incremental API cursors return to their initial value.
+- Changing `dataset` also starts from the beginning, but in the new schema. The old tables stay as they are.
+- Deleting a pipeline can leave its last job behind. Remove it with `DROP SERVICE IF EXISTS DEV_DLT.DLT_PLATFORM.DLT_<PIPELINE>_JOB;`.
+- `terraform destroy` refuses to drop the database, because it holds the loaded data. To delete an environment and its data on purpose, first remove `prevent_destroy` from `snowflake_database.main` in `terraform/platform.tf`.
+- Terraform rejects an empty pipelines folder, since that usually means a wrong path. If it is intended, add an empty `.gitkeep` file.
+- All pipelines in an environment share one role. Code in one can use another's secrets and change its tables, so separate pipelines are not a security boundary.
+- Terraform state is local unless you [deploy from GitHub](#deploying-from-github). `terraform/versions.tf` has a commented example of a shared backend.
+- The warehouse may stay on for as long as a job runs. This is unconfirmed.
+- Logs hide secrets in plain, URL-encoded and escaped form only. A Base64 copy would be visible, and so would anything custom code writes with `print`.
+- Oracle is not supported yet.
+
+## Development
+
+Python tests for the runner and the scripts, from the repository root:
+
+```powershell
+uv run pytest
+```
+
+Terraform tests use a mocked provider and need no Snowflake login. They also validate the files in `pipelines/dev`. GitHub runs them on pull requests that change `terraform/`, `pipelines/` or `scripts/`.
+
+```powershell
+cd terraform
+$env:TF_WORKSPACE = "default"
+terraform init -backend=false
+terraform test
+Remove-Item Env:TF_WORKSPACE
+```
+
+The tests expect the `default` workspace and fail while `dev` is selected. `TF_WORKSPACE` overrides the selection for every Terraform command, including `plan` and `apply`, so don't skip the last line.
+
+Each pull request gets one comment, updated on every run, with the result of each Terraform check, the script tests, and the image tests and build. If [plans on pull requests](#plans-on-pull-requests) are on, it also shows the plan's counts. Pull requests from forks and Dependabot get no comment.

@@ -1,0 +1,18 @@
+type: api
+enabled: true
+schedule: "*/30 * * * * Europe/London"
+dataset: tickets
+timeout_minutes: 15
+egress: ["api.example.com:443", "auth.example.com:443"]
+secrets: [access_token]
+source:
+  client:
+    base_url: https://api.example.com
+    headers: { X-Note: "it's \"quoted\" \\ <é>" }
+    auth: { type: bearer, token: "${access_token}" }
+  resources:
+    - name: tickets
+      endpoint: { path: tickets }
+    - name: comments
+      endpoint:
+        path: "tickets/{resources.tickets.id}/comments"

@@ -1,0 +1,85 @@
+name: terraform
+
+on:
+  pull_request:
+    paths: &paths
+      - "terraform/**"
+      - "pipelines/**"
+      - "scripts/**"
+      - ".github/workflows/terraform.yml"
+      - ".github/workflows/pr-comment.yml"
+  push:
+    branches: [main]
+    paths: *paths
+
+permissions: {}
+
+concurrency:
+  group: terraform-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The provider is mocked, so this needs no Snowflake login and no secrets.
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      format: ${{ steps.format.outcome }}
+      init: ${{ steps.init.outcome }}
+      validate: ${{ steps.validate.outcome }}
+      test: ${{ steps.test.outcome }}
+    defaults:
+      run:
+        working-directory: terraform
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: "1.14.5"
+          terraform_wrapper: false
+
+      - id: format
+        run: terraform fmt -check -diff -recursive
+      - id: init
+        run: terraform init -backend=false -lockfile=readonly -input=false
+      - id: validate
+        run: terraform validate
+      - id: test
+        run: terraform test
+
+  scripts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.16"
+
+      - run: uv run --locked pytest scripts/tests
+
+  comment:
+    needs: [check, scripts]
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    permissions:
+      pull-requests: write
+    uses: ./.github/workflows/pr-comment.yml
+    with:
+      workflow: terraform
+      # A job that never started has no outputs, so its own result is shown.
+      results: |
+        Terraform format: ${{ needs.check.outputs.format || needs.check.result }}
+        Terraform init: ${{ needs.check.outputs.init || needs.check.result }}
+        Terraform validate: ${{ needs.check.outputs.validate || needs.check.result }}
+        Terraform tests: ${{ needs.check.outputs.test || needs.check.result }}
+        Script tests: ${{ needs.scripts.result }}

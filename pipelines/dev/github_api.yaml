@@ -1,0 +1,16 @@
+# Example: list an organization's public repositories from the GitHub API.
+type: api
+enabled: false
+schedule: "0 3 * * * UTC"
+dataset: github
+timeout_minutes: 30
+egress: ["api.github.com:443"]
+secrets: [access_token]
+source:
+  client:
+    base_url: https://api.github.com
+    auth: { type: bearer, token: "${access_token}" }
+  resources:
+    - name: repos
+      write_disposition: replace
+      endpoint: { path: orgs/dlt-hub/repos }

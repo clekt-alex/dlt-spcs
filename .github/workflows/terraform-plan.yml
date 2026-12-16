@@ -1,0 +1,116 @@
+name: terraform-plan
+
+# Plans a pull request against dev, with the same admin login as deploy.yml. This file
+# comes from the pull request, so nothing in it is a protection: the approval that GitHub
+# environment snowflake-terraform-dev asks for is.
+on:
+  pull_request:
+    paths:
+      - "terraform/**"
+      - "pipelines/**"
+
+permissions: {}
+
+# A newer commit replaces a plan that is waiting or running.
+concurrency:
+  group: terraform-plan-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    # Skipped before GitHub asks for an approval.
+    if: >-
+      vars.SNOWFLAKE_DEPLOY_ENABLED == 'true'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: snowflake-terraform-dev
+      deployment: false # a plan is not a deployment; reviewers are asked all the same
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      started: ${{ steps.checkout.outcome }}
+      counts: ${{ steps.counts.outputs.counts }}
+    env:
+      TF_WORKSPACE: dev
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+    defaults:
+      run:
+        working-directory: terraform
+    steps:
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.16"
+          enable-cache: false # unapproved jobs can write to that cache
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: "1.14.5"
+          terraform_wrapper: false
+
+      - name: Mask account identifiers
+        env:
+          TFVARS: ${{ secrets.TFVARS }}
+        run: bash ../scripts/mask-tfvars.sh
+
+      - name: Pull state
+        env:
+          TFSTATE_KEY: ${{ secrets.TFSTATE_KEY }}
+        run: |
+          uv run --locked --only-group tfstate ../scripts/tfstate.py pull --environment "$TF_WORKSPACE" || {
+            echo "::error::Could not read the stored dev state. If dev has not been deployed from GitHub yet, a plan can't work: see 'Deploying from GitHub' in the README."
+            exit 1
+          }
+
+      - run: terraform init -lockfile=readonly
+
+      # exec, so that GitHub's cancel signal reaches the script and Terraform stops cleanly.
+      - name: Plan
+        timeout-minutes: 25 # longer than TERRAFORM_TIMEOUT and the 5 minutes to stop
+        env:
+          TFVARS: ${{ secrets.TFVARS }}
+          IMAGE_TAG: ${{ vars.IMAGE_TAG }}
+          TERRAFORM_TIMEOUT: 15m
+        run: |
+          tfvars="$RUNNER_TEMP/plan.tfvars"
+          printf '%s\n' "$TFVARS" > "$tfvars"
+          prefix=$(sed -nE 's/^[[:space:]]*name_prefix[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$tfvars")
+          # Later options win: these replace the user and image_tag in the file.
+          exec bash ../scripts/ci-terraform.sh plan -lock=false -out="$RUNNER_TEMP/tfplan" \
+            -var-file="$tfvars" -var="user=${prefix}_DLT_DEPLOY" -var="image_tag=$IMAGE_TAG"
+
+      # The JSON holds sensitive values in plain text, so only the script may see it.
+      - name: Count the changes
+        id: counts
+        shell: bash # with pipefail
+        run: |
+          counts=$(terraform show -json "$RUNNER_TEMP/tfplan" |
+            uv run --locked --only-group tfstate ../scripts/plan_counts.py)
+          echo "counts=$counts" >> "$GITHUB_OUTPUT"
+
+  comment:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result != 'skipped' }}
+    permissions:
+      pull-requests: write
+    uses: ./.github/workflows/pr-comment.yml
+    with:
+      workflow: terraform-plan
+      # The counts come from unmerged code, so they are passed apart and checked there.
+      counts: ${{ needs.plan.outputs.counts }}
+      results: >-
+        Plan for dev: ${{
+          needs.plan.outputs.started == '' && 'not started'
+          || needs.plan.result != 'success' && needs.plan.result
+          || needs.plan.outputs.counts == 'none' && 'no changes'
+          || 'counts'
+        }}

@@ -1,0 +1,13 @@
+type: csv
+enabled: false
+schedule: "0 2 * * * UTC"
+dataset: orders
+timeout_minutes: 60
+egress: ["orders-bucket.example.com:443"]
+secrets: [aws_access_key_id, aws_secret_access_key]
+source:
+  bucket_url: s3://orders-bucket/data
+  files:
+    - table: orders
+      glob: "orders/*.csv"
+      write_disposition: append
