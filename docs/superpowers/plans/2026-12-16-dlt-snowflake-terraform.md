@@ -6,7 +6,7 @@
 
 **Architecture:** A Python runner in one shared image reads its config from `PIPELINE_CONFIG` and builds a dlt source. Terraform reads `pipelines/<environment>/*.yaml` and creates a task, network rule, access integration and secrets for each file. Each task starts a Snowpark Container Services job with an inline specification.
 
-**Tech Stack:** Python 3.12, dlt 1.33, pytest, DuckDB (tests only), Docker, GitHub Actions, Terraform 1.14+, `snowflakedb/snowflake` provider.
+**Tech Stack:** Python 3.12, uv, dlt 1.33, pytest, DuckDB (tests only), Docker, GitHub Actions, Terraform 1.14+, `snowflakedb/snowflake` provider.
 
 **Spec:** `docs/superpowers/specs/2026-12-16-dlt-snowflake-terraform-design.md`
 
@@ -15,6 +15,7 @@
 - Provider `snowflakedb/snowflake` `~> 2.25`; Terraform `>= 1.14`; commit `.terraform.lock.hcl`.
 - `preview_features_enabled = ["snowflake_external_access_integration_resource"]`. Confirm the exact string in the provider docs during Task 6.
 - Image: Python 3.12 slim, non-root, `linux/amd64`, dlt pinned to `1.33.0`.
+- Python dependencies are managed by uv: `pyproject.toml` and `uv.lock` at the repository root, with `.venv` beside them. Run tests from the root with `uv run pytest`.
 - No credentials in the image, Git or Terraform state. Error messages may name a secret but never show its value.
 - Pipeline names match `^[a-z][a-z0-9_]*$`.
 - Pipeline types are `csv`, `api` and `custom`. Oracle is out of scope.
@@ -33,13 +34,15 @@
 ## File Structure
 
 ```
+pyproject.toml, uv.lock        Python dependencies and pytest settings
 runner/
   dlt_runner/config.py         config parsing and secret substitution
   dlt_runner/sources.py        csv, api and custom source builders
   dlt_runner/__main__.py       entry point
   custom/__init__.py           home for custom modules
   tests/
-  requirements.txt, requirements-dev.txt, Dockerfile, .dockerignore
+  Dockerfile
+.dockerignore                  at the root, which is the build context
 .github/workflows/image.yml    test, build and push the image
 terraform/
   versions.tf, providers.tf, variables.tf, outputs.tf
@@ -56,7 +59,7 @@ README.md, .gitignore
 ### Task 1: Runner config and secrets
 
 **Files:**
-- Create: `.gitignore`, `runner/requirements.txt`, `runner/requirements-dev.txt`, `runner/dlt_runner/__init__.py`, `runner/dlt_runner/config.py`
+- Create: `.gitignore`, `pyproject.toml`, `uv.lock`, `runner/dlt_runner/__init__.py`, `runner/dlt_runner/config.py`
 - Test: `runner/tests/test_config.py`
 
 **Interfaces:**
@@ -67,7 +70,7 @@ README.md, .gitignore
   - Environment contract: `PIPELINE_CONFIG` is JSON with keys `name`, `type`, `dataset`, `source`, `secrets` (a list of names). Secret `foo` arrives as `SECRET_FOO`.
 
 - [ ] **Step 1: Create the branch `feat/dlt-snowflake`** from `main`, which already holds `docs/`, and add `.gitignore`. `.gitignore` covers `.venv/`, `__pycache__/`, `.dlt/`, `.terraform/`, `*.tfstate*`, `*.tfvars` (not `*.tfvars.example`) and `*.duckdb`.
-- [ ] **Step 2: Add requirements.** Runtime: `dlt[snowflake,s3,az]==1.33.0` and `pandas`, pinned to the version that resolves. Dev adds `pytest` and `dlt[duckdb]==1.33.0`. Install into `.venv`. If a package has no Windows ARM64 wheel, use an x64 Python 3.12.
+- [ ] **Step 2: Create the uv project.** Use `package = false` and `requires-python = "==3.12.*"`. Runtime: `dlt[snowflake,s3,az]==1.33.0` and `pandas`, pinned to the version that resolves. The `dev` group adds `pytest` and `dlt[duckdb]==1.33.0`. Commit `uv.lock`. On Windows ARM64, create `.venv` with an x64 Python 3.12, because `pyarrow` has no ARM64 wheel.
 - [ ] **Step 3: Write the failing tests**
 
 ```python
@@ -96,7 +99,7 @@ def test_missing_config():
         load_config({})
 ```
 
-- [ ] **Step 4: Run** `python -m pytest tests/test_config.py -v` from `runner/`. Expected: import failure.
+- [ ] **Step 4: Run** `uv run pytest runner/tests/test_config.py -v`. Expected: import failure.
 - [ ] **Step 5: Implement `load_config`.** Parse the JSON first, then substitute `\$\{([a-z0-9_]+)\}` in string values recursively, so secret characters cannot break the JSON.
 - [ ] **Step 6: Run the tests again.** Expected: all pass.
 - [ ] **Step 7: Commit** `feat: add runner config and secret handling`.
@@ -128,7 +131,7 @@ def test_unknown_type():                     # ValueError containing the type
 
 Set file times with `os.utime` so the tests do not depend on clock resolution.
 
-- [ ] **Step 2: Run** `python -m pytest tests/test_csv.py -v`. Expected: import failure.
+- [ ] **Step 2: Run** `uv run pytest runner/tests/test_csv.py -v`. Expected: import failure.
 - [ ] **Step 3: Implement.** For each entry in `source["files"]` (`table`, `glob`, `write_disposition`, optional `primary_key`):
   - name the `filesystem` resource `<table>_files`, which gives it a separate cursor
   - use `incremental("modification_date")` unless the disposition is `replace`
@@ -183,16 +186,16 @@ def test_custom_module_name_is_restricted(module):     # ValueError
 ### Task 5: Image and GitHub Actions workflow
 
 **Files:**
-- Create: `runner/Dockerfile`, `runner/.dockerignore`, `.github/workflows/image.yml`
+- Create: `runner/Dockerfile`, `.dockerignore`, `.github/workflows/image.yml`
 
 **Interfaces:**
 - Consumes: the Snowflake user and repository URL created in Task 6, supplied as GitHub environment secrets `SNOWFLAKE_ACCOUNT` and `IMAGE_REPOSITORY_URL`. They are secrets so that public logs mask them.
 - Produces: image `dlt-runner:<full commit SHA>`, with the tag written to the job summary
 
-- [ ] **Step 1: Write the Dockerfile and `.dockerignore`.** The ignore file starts with `*` and re-allows only `requirements.txt`, `dlt_runner/` and `custom/`, then excludes `**/__pycache__`.
+- [ ] **Step 1: Write the Dockerfile and `.dockerignore`.** The ignore file starts with `*` and re-allows only `pyproject.toml`, `uv.lock`, `runner/dlt_runner/` and `runner/custom/`, then excludes `**/__pycache__`. The build context is the repository root. Install with `uv sync --locked --no-dev`, with the uv version pinned.
 - [ ] **Step 2: Write the workflow.**
-  - Triggers: `pull_request` and `push` to `main`, both limited to `runner/**` and the workflow file, plus `workflow_dispatch` with an `environment` input (default `dev`).
-  - Job `build`, with `contents: read` only: run the tests, create a dummy `runner/.dlt/secrets.toml`, build for `linux/amd64`, then assert that the container's user ID is not 0 and `/app/.dlt` does not exist.
+  - Triggers: `pull_request` and `push` to `main`, both limited to `runner/**`, `pyproject.toml`, `uv.lock`, `.dockerignore` and the workflow file, plus `workflow_dispatch` with an `environment` input (default `dev`).
+  - Job `build`, with `contents: read` only: run the tests, create dummy `.dlt/secrets.toml` and `runner/.dlt/secrets.toml` files, build for `linux/amd64`, then assert that the container's user ID is not 0 and no `.dlt` folder exists under `/app`.
   - Job `push`: needs `build`, runs only on `main` and never for pull requests, uses the GitHub environment, and adds `id-token: write`. It builds, sets up `snowflakedb/snowflake-actions` v3 with `use-oidc: true`, runs `snow spcs image-registry login -x`, then tags and pushes.
   - Skip `push` while the repository variable `SNOWFLAKE_PUSH_ENABLED` is not `true`, so merging before Snowflake is set up does not fail.
   - Pin every action to a full commit SHA, with its version in a comment.

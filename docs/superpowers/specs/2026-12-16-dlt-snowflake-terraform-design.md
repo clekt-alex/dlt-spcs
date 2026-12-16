@@ -123,7 +123,7 @@ All pipelines share the loader role, so code running in one container could in p
 
 ## Image
 
-- Python 3.12 slim, non-root user, pinned dependencies: `dlt[snowflake,s3,az]`, `pandas`.
+- Python 3.12 slim, non-root user, dependencies locked with uv: `dlt[snowflake,s3,az]`, `pandas`.
 - `.dockerignore` is an allow-list, so a local `.dlt/secrets.toml` cannot be copied in.
 - A GitHub Actions workflow tests the runner and builds for `linux/amd64`. Pull requests stop there. Pushes to `main` that touch the runner, and manual runs from `main`, also push to Snowflake, tagged with the commit SHA. Nobody needs Docker locally.
 - The workflow logs in with GitHub's short-lived OIDC token, so no Snowflake key is stored in GitHub. Terraform creates its service user, which trusts only this repository's matching GitHub environment, and a role that can only use the image repository.
