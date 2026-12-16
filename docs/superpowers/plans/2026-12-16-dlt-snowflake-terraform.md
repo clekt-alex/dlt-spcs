@@ -6,7 +6,7 @@
 
 **Architecture:** A Python runner in one shared image reads its config from `PIPELINE_CONFIG` and builds a dlt source. Terraform reads `pipelines/<environment>/*.yaml` and creates a task, network rule, access integration and secrets for each file. Each task starts a Snowpark Container Services job with an inline specification.
 
-**Tech Stack:** Python 3.12, uv, dlt 1.33, pytest, DuckDB (tests only), Docker, GitHub Actions, Terraform 1.14+, `snowflakedb/snowflake` provider.
+**Tech Stack:** Python 3.14, uv, dlt 1.33, pytest, DuckDB (tests only), Docker, GitHub Actions, Terraform 1.14+, `snowflakedb/snowflake` provider.
 
 **Spec:** `docs/superpowers/specs/2026-12-16-dlt-snowflake-terraform-design.md`
 
@@ -14,7 +14,7 @@
 
 - Provider `snowflakedb/snowflake` `~> 2.25`; Terraform `>= 1.14`; commit `.terraform.lock.hcl`.
 - `preview_features_enabled = ["snowflake_external_access_integration_resource"]`. Confirm the exact string in the provider docs during Task 6.
-- Image: Python 3.12 slim, non-root, `linux/amd64`, dlt pinned to `1.33.0`.
+- Image: Python 3.14 slim, non-root, `linux/amd64`, dlt pinned to `1.33.0`.
 - Python dependencies are managed by uv: `pyproject.toml` and `uv.lock` at the repository root, with `.venv` beside them. Run tests from the root with `uv run pytest`.
 - No credentials in the image, Git or Terraform state. Error messages may name a secret but never show its value.
 - Pipeline names match `^[a-z][a-z0-9_]*$`.
@@ -71,7 +71,7 @@ README.md, .gitignore
   - Environment contract: `PIPELINE_CONFIG` is JSON with keys `name`, `type`, `dataset`, `source`, `secrets` (a list of names). Secret `foo` arrives as `SECRET_FOO`.
 
 - [ ] **Step 1: Create the branch `feat/dlt-snowflake`** from `main`, which already holds `docs/`, and add `.gitignore`. `.gitignore` covers `.venv/`, `__pycache__/`, `.dlt/`, `.terraform/`, `*.tfstate*`, `*.tfvars` (not `*.tfvars.example`) and `*.duckdb`.
-- [ ] **Step 2: Create the uv project.** Use `package = false` and `requires-python = "==3.12.*"`. Runtime: `dlt[snowflake,s3,az]==1.33.0` and `pandas`, pinned to the version that resolves. The `dev` group adds `pytest` and `dlt[duckdb]==1.33.0`. Commit `uv.lock`. On Windows ARM64, create `.venv` with an x64 Python 3.12, because `pyarrow` has no ARM64 wheel.
+- [ ] **Step 2: Create the uv project.** Use `package = false` and `requires-python = "==3.14.*"`. Runtime: `dlt[snowflake,s3,az]==1.33.0` and `pandas`, pinned to the version that resolves. The `dev` group adds `pytest` and `dlt[duckdb]==1.33.0`. Commit `uv.lock`. On Windows ARM64, create `.venv` with an x64 Python 3.14, because `pyarrow` has no ARM64 wheel.
 - [ ] **Step 3: Write the failing tests**
 
 ```python
