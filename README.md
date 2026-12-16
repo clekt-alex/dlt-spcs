@@ -407,4 +407,4 @@ Remove-Item Env:TF_WORKSPACE
 
 The tests expect the `default` workspace and fail while `dev` is selected. `TF_WORKSPACE` overrides the selection for every Terraform command, including `plan` and `apply`, so don't skip the last line.
 
-Each pull request gets one comment, updated on every run, with the result of each Terraform check, the script tests, and the image tests and build. If [plans on pull requests](#plans-on-pull-requests) are on, it also shows the plan's counts. Pull requests from forks and Dependabot get no comment.
+Each pull request gets one comment, updated on every run, with the result of the image build (its tests and checks included) and, if [plans on pull requests](#plans-on-pull-requests) are on, the plan's counts and changed resources. The Terraform checks and script tests show only as the pull request's own checks. Pull requests from forks and Dependabot get no comment.

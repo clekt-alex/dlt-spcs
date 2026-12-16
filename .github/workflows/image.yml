@@ -34,12 +34,6 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
-    outputs:
-      tests: ${{ steps.tests.outcome }}
-      build: ${{ steps.build.outcome }}
-      contents: ${{ steps.contents.outcome }}
-      imports: ${{ steps.imports.outcome }}
-      start: ${{ steps.start.outcome }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -148,13 +142,9 @@ jobs:
     uses: ./.github/workflows/pr-comment.yml
     with:
       workflow: image
-      # A job that never started has no outputs, so its own result is shown.
+      # One row for the whole job: the tests, the build and the checks of the image.
       results: |
-        Python tests: ${{ needs.build.outputs.tests || needs.build.result }}
-        Image build: ${{ needs.build.outputs.build || needs.build.result }}
-        Non-root user, no secrets: ${{ needs.build.outputs.contents || needs.build.result }}
-        Python imports: ${{ needs.build.outputs.imports || needs.build.result }}
-        Container start: ${{ needs.build.outputs.start || needs.build.result }}
+        Image build: ${{ needs.build.result }}
 
   push:
     needs: build

@@ -1,6 +1,6 @@
 name: pr-comment
 
-# Called by terraform.yml, terraform-plan.yml and image.yml. All write to one comment on the
+# Called by terraform-plan.yml and image.yml. Both write to one comment on the
 # pull request: each replaces its own rows and keeps the others' if they are for the same commit.
 on:
   workflow_call:
@@ -36,7 +36,7 @@ jobs:
     permissions:
       pull-requests: write
     # One writer at a time. Without queue: max, GitHub keeps only one waiting job and
-    # drops the others, so with three callers one could lose its rows.
+    # drops the others, so a caller could lose its rows.
     concurrency:
       group: pr-comment-${{ github.event.pull_request.number }}
       cancel-in-progress: false
