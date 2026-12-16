@@ -17,6 +17,10 @@ on:
         description: "Numbers to add, change and destroy, such as 2 1 0, for the outcome counts"
         default: ""
         type: string
+      changes:
+        description: "Changed resources for the outcome counts, as <action>:<address> separated by spaces"
+        default: ""
+        type: string
 
 permissions: {}
 
@@ -50,6 +54,7 @@ jobs:
           WORKFLOW: ${{ inputs.workflow }}
           RESULTS: ${{ inputs.results }}
           COUNTS: ${{ inputs.counts }}
+          CHANGES: ${{ inputs.changes }}
           MARKER: "<!-- dlt-spcs-checks -->"
         run: |
           latest=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha)
@@ -73,6 +78,31 @@ jobs:
                 text="no result"
                 if [[ $COUNTS =~ ^([0-9]{1,6})\ ([0-9]{1,6})\ ([0-9]{1,6})$ ]]; then
                   text="${BASH_REMATCH[1]} to add, ${BASH_REMATCH[2]} to change, ${BASH_REMATCH[3]} to destroy"
+                  # One line per resource in the same cell, the list left out if any entry
+                  # has another form. Addresses hold quotes and brackets, never | < > or spaces.
+                  list="" shown=0 total=0 valid=true
+                  pattern='^(create|update|delete|replace):([][A-Za-z0-9_."-]{1,200}|[?])$'
+                  [[ $CHANGES == *$'\n'* ]] && valid=false
+                  read -ra entries <<< "$CHANGES"
+                  for entry in "${entries[@]}"; do
+                    [ "$entry" = none ] && continue
+                    if ! [[ $entry =~ $pattern ]]; then
+                      valid=false
+                      break
+                    fi
+                    total=$((total + 1))
+                    if [ "$shown" -lt 30 ]; then
+                      case "${BASH_REMATCH[1]}" in
+                        create) sign="+" ;; update) sign="~" ;; delete) sign="-" ;; replace) sign="-/+" ;;
+                      esac
+                      list+="<br>$sign <code>${BASH_REMATCH[2]}</code>"
+                      shown=$((shown + 1))
+                    fi
+                  done
+                  if $valid; then
+                    [ "$total" -gt "$shown" ] && list+="<br>and $((total - shown)) more"
+                    text+="$list"
+                  fi
                 fi
                 ;;
               *) text="no result" ;;

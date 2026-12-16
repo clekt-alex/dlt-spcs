@@ -34,6 +34,7 @@ jobs:
     outputs:
       started: ${{ steps.checkout.outcome }}
       counts: ${{ steps.counts.outputs.counts }}
+      changes: ${{ steps.counts.outputs.changes }}
     env:
       TF_WORKSPACE: dev
       TF_IN_AUTOMATION: "true"
@@ -96,9 +97,11 @@ jobs:
         id: counts
         shell: bash # with pipefail
         run: |
-          counts=$(terraform show -json "$RUNNER_TEMP/tfplan" |
+          summary=$(terraform show -json "$RUNNER_TEMP/tfplan" |
             uv run --locked --only-group tfstate ../scripts/plan_counts.py)
+          { read -r counts; read -r changes; } <<< "$summary"
           echo "counts=$counts" >> "$GITHUB_OUTPUT"
+          echo "changes=$changes" >> "$GITHUB_OUTPUT"
 
   comment:
     needs: plan
@@ -108,8 +111,9 @@ jobs:
     uses: ./.github/workflows/pr-comment.yml
     with:
       workflow: terraform-plan
-      # The counts come from unmerged code, so they are passed apart and checked there.
+      # The counts and changes come from unmerged code, so they are passed apart and checked there.
       counts: ${{ needs.plan.outputs.counts }}
+      changes: ${{ needs.plan.outputs.changes }}
       results: >-
         Plan for dev: ${{
           needs.plan.outputs.started == '' && 'not started'
