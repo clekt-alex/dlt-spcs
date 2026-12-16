@@ -7,3 +7,8 @@ output "ci_user" {
   description = "Service user for the GitHub Action, or null when github_repository is not set."
   value       = one(snowflake_service_user.ci[*].name)
 }
+
+output "deploy_user" {
+  description = "Service user that runs Terraform from GitHub, or null when github_deploy is false."
+  value       = one(snowflake_service_user.deploy[*].name)
+}

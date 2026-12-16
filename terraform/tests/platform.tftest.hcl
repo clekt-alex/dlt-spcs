@@ -172,7 +172,7 @@ run "ci_user_trusts_one_github_environment" {
     error_message = "CI user and role names"
   }
   assert {
-    condition     = snowflake_service_user.ci[0].default_workload_identity[0].oidc[0].subject == "repo:o/r:environment:default"
+    condition     = snowflake_service_user.ci[0].default_workload_identity[0].oidc[0].subject == "repo:o/r:environment:snowflake-image-default"
     error_message = "OIDC subject"
   }
   assert {
@@ -194,7 +194,7 @@ run "ci_user_trusts_an_immutable_subject" {
   }
 
   assert {
-    condition     = snowflake_service_user.ci[0].default_workload_identity[0].oidc[0].subject == "repo:example-owner@1234567/example-repo@7654321:environment:default"
+    condition     = snowflake_service_user.ci[0].default_workload_identity[0].oidc[0].subject == "repo:example-owner@1234567/example-repo@7654321:environment:snowflake-image-default"
     error_message = "OIDC subject with IDs"
   }
 }
@@ -237,6 +237,60 @@ run "non_numeric_repository_id_is_rejected" {
   }
 
   expect_failures = [var.github_repository]
+}
+
+run "deploy_user_is_off_by_default" {
+  command = plan
+
+  variables {
+    github_repository = "o/r"
+  }
+
+  assert {
+    condition     = length(snowflake_service_user.deploy) == 0 && length(snowflake_grant_account_role.admin_to_deploy) == 0 && output.deploy_user == null
+    error_message = "no deploy user without github_deploy"
+  }
+}
+
+run "deploy_user_trusts_the_terraform_environment" {
+  command = plan
+
+  variables {
+    github_repository = "example-owner@1234567/example-repo@7654321"
+    github_deploy     = true
+    admin_role        = "PLATFORM_ADMIN"
+  }
+
+  assert {
+    condition     = length(snowflake_service_user.deploy) == 1 && snowflake_service_user.deploy[0].name == "DEV_DLT_DEPLOY" && output.deploy_user == "DEV_DLT_DEPLOY"
+    error_message = "deploy user name; deploy.yml derives the same name from name_prefix"
+  }
+  assert {
+    condition     = snowflake_service_user.deploy[0].default_workload_identity[0].oidc[0].subject == "repo:example-owner@1234567/example-repo@7654321:environment:snowflake-terraform-default"
+    error_message = "OIDC subject"
+  }
+  assert {
+    condition     = snowflake_service_user.deploy[0].default_workload_identity[0].oidc[0].issuer == "https://token.actions.githubusercontent.com"
+    error_message = "OIDC issuer"
+  }
+  assert {
+    condition     = snowflake_service_user.deploy[0].default_role == "PLATFORM_ADMIN" && snowflake_grant_account_role.admin_to_deploy[0].role_name == "PLATFORM_ADMIN" && snowflake_grant_account_role.admin_to_deploy[0].user_name == "DEV_DLT_DEPLOY"
+    error_message = "the deploy user needs admin_role"
+  }
+  assert {
+    condition     = snowflake_service_user.ci[0].default_workload_identity[0].oidc[0].subject == "repo:example-owner@1234567/example-repo@7654321:environment:snowflake-image-default"
+    error_message = "the image user keeps its own environment"
+  }
+}
+
+run "deploy_user_needs_a_repository" {
+  command = plan
+
+  variables {
+    github_deploy = true
+  }
+
+  expect_failures = [var.github_deploy]
 }
 
 # Applies against the mock to check the outputs.

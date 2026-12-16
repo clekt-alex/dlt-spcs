@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       environment:
-        description: GitHub environment to push from (selects the Snowflake user and secrets)
+        description: Terraform environment, such as dev; the job runs in GitHub environment snowflake-image-<name>
         default: dev
         type: string
 
@@ -101,9 +101,9 @@ jobs:
       && vars.SNOWFLAKE_PUSH_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # The Snowflake user trusts repo:<github_repository>:environment:<environment>, where
-    # github_repository is the Terraform variable: owner/name or owner@<id>/name@<id>.
-    environment: ${{ inputs.environment || 'dev' }}
+    # The Snowflake user trusts repo:<github_repository>:environment:snowflake-image-<environment>,
+    # with the Terraform variables; github_repository is owner/name or owner@<id>/name@<id>.
+    environment: snowflake-image-${{ inputs.environment || 'dev' }}
     permissions:
       contents: read
       id-token: write

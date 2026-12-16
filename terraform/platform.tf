@@ -7,6 +7,7 @@ locals {
 
   image_repository = "IMAGES"
   ci_name          = "${var.name_prefix}_DLT_CI"
+  deploy_user      = "${var.name_prefix}_DLT_DEPLOY" # deploy.yml builds the same name
 
   # Path used in the service specification, lower case except for the tag.
   image_path = "/${lower(local.database)}/${lower(local.platform_schema)}/${lower(local.image_repository)}/dlt-runner:${var.image_tag}"
@@ -201,7 +202,7 @@ resource "snowflake_service_user" "ci" {
   default_workload_identity {
     oidc {
       issuer  = "https://token.actions.githubusercontent.com"
-      subject = "repo:${var.github_repository}:environment:${var.environment}"
+      subject = "repo:${var.github_repository}:environment:snowflake-image-${var.environment}"
     }
   }
 }
@@ -246,4 +247,27 @@ resource "snowflake_grant_privileges_to_account_role" "ci_repository" {
     object_type = "IMAGE REPOSITORY"
     object_name = snowflake_image_repository.images.fully_qualified_name
   }
+}
+
+# Runs Terraform from GitHub, in both the plan and the apply job. It holds
+# admin_role, so whoever can run a job in this GitHub environment has that role.
+resource "snowflake_service_user" "deploy" {
+  count = var.github_deploy ? 1 : 0
+
+  name         = local.deploy_user
+  default_role = var.admin_role
+
+  default_workload_identity {
+    oidc {
+      issuer  = "https://token.actions.githubusercontent.com"
+      subject = "repo:${var.github_repository}:environment:snowflake-terraform-${var.environment}"
+    }
+  }
+}
+
+resource "snowflake_grant_account_role" "admin_to_deploy" {
+  count = var.github_deploy ? 1 : 0
+
+  role_name = var.admin_role
+  user_name = snowflake_service_user.deploy[0].name
 }

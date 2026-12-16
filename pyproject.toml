@@ -11,6 +11,11 @@ dependencies = [
 dev = [
     "pytest",
     "dlt[duckdb]==1.33.0",
+    { include-group = "tfstate" },
+]
+# For scripts/tfstate.py only.
+tfstate = [
+    "cryptography>=51",
 ]
 
 [tool.uv]
@@ -21,5 +26,5 @@ environments = [
 ]
 
 [tool.pytest.ini_options]
-pythonpath = ["runner"]
-testpaths = ["runner/tests"]
+pythonpath = ["runner", "scripts"]
+testpaths = ["runner/tests", "scripts/tests"]

@@ -225,7 +225,7 @@ Names, for prefix `DEV`: `DEV_DLT` (database), `DEV_DLT_WH`, `DEV_DLT_LOADER`, `
   - `image_tag = "latest"` fails
   - an `environment` that differs from the workspace fails
   - each entry in `reader_roles` gets the reader grants
-  - with `github_repository = "o/r"`, the CI user's OIDC subject is `repo:o/r:environment:<environment>`; with `null`, there is no CI user
+  - with `github_repository = "o/r"`, the CI user's OIDC subject is `repo:o/r:environment:snowflake-image-<environment>`; with `null`, there is no CI user
 - [ ] **Step 2: Run** `terraform init -backend=false` and `terraform test` in `terraform/`. Expected: failures.
 - [ ] **Step 3: Implement the objects and grants in the spec.**
   - Authentication settings beyond account and user come from the provider's environment variables.

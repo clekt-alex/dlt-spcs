@@ -454,8 +454,12 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "cryptography" },
     { name = "dlt", extra = ["duckdb"] },
     { name = "pytest" },
+]
+tfstate = [
+    { name = "cryptography" },
 ]
 
 [package.metadata]
@@ -466,9 +470,11 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "cryptography", specifier = ">=51" },
     { name = "dlt", extras = ["duckdb"], specifier = "==1.33.0" },
     { name = "pytest" },
 ]
+tfstate = [{ name = "cryptography", specifier = ">=51" }]
 
 [[package]]
 name = "duckdb"

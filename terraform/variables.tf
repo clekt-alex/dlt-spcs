@@ -54,6 +54,17 @@ variable "github_repository" {
   }
 }
 
+variable "github_deploy" {
+  type        = bool
+  default     = false
+  description = "Create a service user with admin_role that GitHub Actions uses to run Terraform. Needs github_repository."
+
+  validation {
+    condition     = !var.github_deploy || var.github_repository != null
+    error_message = "github_deploy needs github_repository."
+  }
+}
+
 variable "admin_role" {
   type        = string
   default     = "ACCOUNTADMIN"
