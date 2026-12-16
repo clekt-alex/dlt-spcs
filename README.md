@@ -183,7 +183,7 @@ State is kept on a branch called `terraform-state`, one encrypted file per envir
 
 The first deployment stays manual, because it creates the user that the workflow logs in as. Finish the steps above, then continue from the `terraform` folder with the `dev` workspace selected. Keep the order of the first two steps: the user has admin rights, and only the environment's rules decide who can log in as it.
 
-1. Under Settings > Environments, create `snowflake-terraform-dev`. Allow only the `main` branch and add yourself or a colleague under "Required reviewers". If you are the only reviewer, leave "Prevent self-review" off. Repository admins can skip the approval by default, which can be turned off in the environment's settings.
+1. Under Settings > Environments, create `snowflake-terraform-dev`. Allow only the `main` branch for now and add yourself or a colleague under "Required reviewers". If you are the only reviewer, leave "Prevent self-review" off. Repository admins can skip the approval by default, which can be turned off in the environment's settings.
 2. Add `github_deploy = true` to `environments/dev.tfvars` and apply. `github_repository` must be set. This creates the service user `DEV_DLT_DEPLOY` with your `admin_role`. From now on, never delete or rename the GitHub environment while this user exists. GitHub would recreate it without protection, and anyone with write access could log in as that admin.
 3. Create a key, a separate one for each environment. Save it in a password manager before going on.
 
@@ -217,6 +217,20 @@ A waiting run blocks later ones for that environment. Reject it if you don't wan
 
 If an apply fails, the state is still stored. Fix the cause and start a new run; the old plan is refused once the state has changed.
 
+### Plans on pull requests
+
+The `terraform-plan` workflow shows what a pull request would change in `dev` before it is merged. It runs when the pull request changes `terraform/` or `pipelines/`, logs in as the same deploy user, and never applies anything or stores state. It has not yet run against a real account.
+
+`SNOWFLAKE_DEPLOY_ENABLED` switches it on together with `deploy`. The environment must also accept pull requests: in `snowflake-terraform-dev`, under "Deployment branches and tags", add a branch rule `refs/pull/*/merge` next to `main`. Do this for `dev` only. Without the rule GitHub refuses to start the job, and the check fails. Plans also need the state that `dev`'s first deployment stores, so they fail until you have finished the steps above.
+
+Every plan waits for a reviewer, and so does every new commit, which cancels the plan before it. Approving runs code that nobody has merged, with the admin login, `TFVARS` and the state key within its reach. It could change the Snowflake account or copy those secrets, whatever the workflow file says, because that file comes from the pull request too. The approval is the real protection. Read the whole diff first, including changes under `.github/` and `scripts/`, and check that the run is for the commit you read.
+
+The plan's log is public, like that of a deployment. The pull request comment gets only the counts, such as "2 to add, 1 to change, 0 to destroy", and a link to the run. A replaced object counts once as added and once as destroyed, as in Terraform's own summary. Three zeros mean that only outputs or addresses in the state change.
+
+Until a plan finishes, the comment has no row for it. A rejected plan is shown as not run. If you cancel the run yourself, no row is added. The plan uses `main` as it was when the commit was pushed and the stored state at the time of approval, so the plan made after the merge can differ. A waiting plan doesn't hold up deployments or other checks. It blocks the merge only if you make it a required check, which is best avoided. Reject plans you no longer need; closing the pull request doesn't cancel them.
+
+Pull requests from forks and Dependabot get no plan.
+
 ### Working locally afterwards
 
 Pull first and push straight after, with `TFSTATE_KEY` set in the session:
@@ -241,7 +255,7 @@ uv run --only-group tfstate ../scripts/tfstate.py push --environment dev
 
 ### Limits
 
-- The deploy user holds `admin_role`, which is `ACCOUNTADMIN` by default, in the plan job as well as the apply job. Anyone who can change `main` and get a run approved can do anything in the account. Snowflake checks only the repository and environment name, so the branch rule and the reviewers are what protect it.
+- The deploy user holds `admin_role`, which is `ACCOUNTADMIN` by default, in the plan job as well as the apply job. Anyone who can change `main` and get a run approved can do anything in the account. For `dev`, once [pull requests may plan](#plans-on-pull-requests), an approved pull request is enough. Snowflake checks only the repository and environment name, so the branch rules and the reviewers are what protect it.
 - In a public repository the plan and apply logs are public. The organization and account names are masked; role, database and pipeline names are not, and a Snowflake error message may show more.
 - Nothing locks the state against a local apply. If two people apply from the same state, the second push is refused, whatever its serial number, and someone has to compare the two by hand. `pull` and `push` note which stored file the local state came from in `terraform.tfstate.pulled`, next to the state. If that file is missing, `push` refuses too and says how to continue.
 - Without the key, the stored state can't be read. Unless a local copy survives, every object has to be imported again.
@@ -372,7 +386,7 @@ Add it to the `.tfvars` file as `extra_egress_hosts = ["<host>:443"]` and apply.
 
 ## Development
 
-Python tests for the runner and the state script, from the repository root:
+Python tests for the runner and the scripts, from the repository root:
 
 ```powershell
 uv run pytest
@@ -390,4 +404,4 @@ Remove-Item Env:TF_WORKSPACE
 
 The tests expect the `default` workspace and fail while `dev` is selected. `TF_WORKSPACE` overrides the selection for every Terraform command, including `plan` and `apply`, so don't skip the last line.
 
-Each pull request gets one comment, updated on every run, with the result of each Terraform check, the script tests, and the image tests and build. It doesn't include a Snowflake plan, because only `main` may log in to Snowflake. Pull requests from forks and Dependabot get no comment.
+Each pull request gets one comment, updated on every run, with the result of each Terraform check, the script tests, and the image tests and build. If [plans on pull requests](#plans-on-pull-requests) are on, it also shows the plan's counts. Pull requests from forks and Dependabot get no comment.

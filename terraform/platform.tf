@@ -250,7 +250,7 @@ resource "snowflake_grant_privileges_to_account_role" "ci_repository" {
   }
 }
 
-# Runs Terraform from GitHub, in both the plan and the apply job. It holds
+# Runs Terraform from GitHub, in deploy.yml and terraform-plan.yml. It holds
 # admin_role, so whoever can run a job in this GitHub environment has that role.
 resource "snowflake_service_user" "deploy" {
   count = var.github_deploy ? 1 : 0

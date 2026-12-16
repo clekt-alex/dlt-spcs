@@ -1,7 +1,7 @@
 name: pr-comment
 
-# Called by terraform.yml and image.yml. Both write to one comment on the pull request:
-# each replaces its own rows and keeps the other's if they are for the same commit.
+# Called by terraform.yml, terraform-plan.yml and image.yml. All write to one comment on the
+# pull request: each replaces its own rows and keeps the others' if they are for the same commit.
 on:
   workflow_call:
     inputs:
@@ -12,6 +12,10 @@ on:
       results:
         description: "One check per line, as <name>: <outcome>"
         required: true
+        type: string
+      counts:
+        description: "Numbers to add, change and destroy, such as 2 1 0, for the outcome counts"
+        default: ""
         type: string
 
 permissions: {}
@@ -27,11 +31,12 @@ jobs:
     timeout-minutes: 5
     permissions:
       pull-requests: write
-    # One writer at a time. The callers allow one run each per pull request, so at most
-    # two jobs meet here and GitHub never drops a waiting one.
+    # One writer at a time. Without queue: max, GitHub keeps only one waiting job and
+    # drops the others, so with three callers one could lose its rows.
     concurrency:
       group: pr-comment-${{ github.event.pull_request.number }}
       cancel-in-progress: false
+      queue: max
     steps:
       - name: Update the comment
         # A failure here must not change the result of the checks.
@@ -44,6 +49,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           WORKFLOW: ${{ inputs.workflow }}
           RESULTS: ${{ inputs.results }}
+          COUNTS: ${{ inputs.counts }}
           MARKER: "<!-- dlt-spcs-checks -->"
         run: |
           latest=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha)
@@ -60,6 +66,15 @@ jobs:
               failure) text="failed" ;;
               skipped) text="not run, an earlier step failed" ;;
               cancelled) text="stopped before it finished" ;;
+              "no changes") text="no changes" ;;
+              "not started") text="not run: rejected, expired or not allowed to start" ;;
+              counts)
+                # Unmerged code produced these, so nothing but three integers may pass.
+                text="no result"
+                if [[ $COUNTS =~ ^([0-9]{1,6})\ ([0-9]{1,6})\ ([0-9]{1,6})$ ]]; then
+                  text="${BASH_REMATCH[1]} to add, ${BASH_REMATCH[2]} to change, ${BASH_REMATCH[3]} to destroy"
+                fi
+                ;;
               *) text="no result" ;;
             esac
             new+="| $WORKFLOW | ${line%: *} | $text | [run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) <!-- $HEAD_SHA --> |"$'\n'
@@ -81,7 +96,7 @@ jobs:
             echo "| --- | --- | --- | --- |"
             printf '%s%s\n' "$new" "$kept" | sed '/^$/d' | LC_ALL=C sort -s -t '|' -k 2,2
             echo
-            echo "A workflow adds its rows when it finishes, and runs only if the pull request changes files it covers. This is not a Snowflake plan."
+            echo "A workflow adds its rows when it finishes, and runs only if the pull request changes files it covers. A Snowflake plan, where enabled, runs only after someone approves it, so its row can come much later."
           } > "$RUNNER_TEMP/comment.md"
 
           if [ -n "$id" ]; then
