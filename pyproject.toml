@@ -1,0 +1,25 @@
+[project]
+name = "dlt-spcs"
+version = "0.1.0"
+requires-python = "==3.12.*"
+dependencies = [
+    "dlt[snowflake,s3,az]==1.33.0",
+    "pandas==3.1.2",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "dlt[duckdb]==1.33.0",
+]
+
+[tool.uv]
+package = false
+environments = [
+    "sys_platform == 'win32'",
+    "sys_platform == 'linux'",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["runner"]
+testpaths = ["runner/tests"]
