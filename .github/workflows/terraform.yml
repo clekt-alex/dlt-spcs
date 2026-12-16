@@ -1,0 +1,42 @@
+name: terraform
+
+on:
+  pull_request:
+    paths: &paths
+      - "terraform/**"
+      - "pipelines/**"
+      - ".github/workflows/terraform.yml"
+  push:
+    branches: [main]
+    paths: *paths
+
+permissions: {}
+
+concurrency:
+  group: terraform-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The provider is mocked, so this needs no Snowflake login and no secrets.
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: terraform
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: "1.14.5"
+          terraform_wrapper: false
+
+      - run: terraform fmt -check -diff -recursive
+      - run: terraform init -backend=false -lockfile=readonly -input=false
+      - run: terraform validate
+      - run: terraform test

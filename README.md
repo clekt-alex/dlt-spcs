@@ -279,7 +279,7 @@ Python tests, from the repository root:
 uv run pytest
 ```
 
-Terraform tests use a mocked provider and need no Snowflake login. They also validate the files in `pipelines/dev`.
+Terraform tests use a mocked provider and need no Snowflake login. They also validate the files in `pipelines/dev`. GitHub runs them on pull requests that change `terraform/` or `pipelines/`.
 
 ```powershell
 cd terraform
