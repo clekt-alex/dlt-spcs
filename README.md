@@ -9,7 +9,15 @@ Runs [dlt](https://dlthub.com/docs) pipelines inside Snowflake. Each pipeline is
 
 ## Status
 
-Tested with local data and a mocked Snowflake provider. It has not yet run against a real Snowflake account, S3 or Azure, so treat the deployment steps as unproven until someone has completed them once.
+The `dev` environment was deployed and the `github_api` example run against a real Snowflake account on 16 December 2026. That run confirmed:
+
+- the first deployment from a local machine, with browser login through Entra
+- the image push from GitHub with OIDC
+- plans on pull requests and the `deploy` workflow, both through OIDC
+- that a task starts the image under the moved `dev` tag
+- that Snowflake secrets reach the container, egress to the API works, and dlt loads through Snowflake's stage without an extra egress rule
+
+Not yet tested: the CSV source against S3 or Azure, whether a failed run shows as `FAILED` in the task history, and any environment other than `dev`. The rest is tested with local data and a mocked Snowflake provider.
 
 ## Prerequisites
 
@@ -141,6 +149,29 @@ terraform workspace select dev
 terraform apply "-var-file=environments/dev.tfvars"
 ```
 
+### What each environment creates
+
+Every environment is a separate copy, named by its `name_prefix`: here `DEV`, `TEST` and `PROD`. Nothing is shared between them, so a pipeline runs in an environment only if its file is in that environment's folder under `pipelines/`.
+
+| Object | Name, for prefix `DEV` | Notes |
+| --- | --- | --- |
+| Database | `DEV_DLT` | Holds the loaded data, one schema per `dataset`. Terraform refuses to drop it. Skipped if `create_database = false`. |
+| Schema | `DEV_DLT.DLT_PLATFORM` | Holds the objects below that live in a schema |
+| Warehouse | `DEV_DLT_WH` | X-Small, suspends after 60 seconds. Skipped if `create_warehouse = false`. |
+| Compute pool | `DEV_DLT_POOL` | `CPU_X64_XS`, 1 to `max_nodes` nodes, suspends after 60 seconds |
+| Image repository | `DEV_DLT.DLT_PLATFORM.IMAGES` | Holds `dlt-runner`, tagged by commit SHA and by environment name |
+| Role | `DEV_DLT_LOADER` | Runs the tasks and jobs, and owns the loaded tables. Granted to `admin_role`. |
+| Per pipeline: task | `DEV_DLT.DLT_PLATFORM.DLT_<PIPELINE>` | On its `schedule`, while `enabled: true` |
+| Per pipeline: job | `DEV_DLT.DLT_PLATFORM.DLT_<PIPELINE>_JOB` | Created by each run, replacing the last |
+| Per pipeline: network rule and external access integration | `DLT_<PIPELINE>_EGRESS`, `DEV_DLT_<PIPELINE>_EAI` | The hosts in `egress` |
+| Per pipeline: secrets | `DEV_DLT.DLT_PLATFORM.<PIPELINE>__<SECRET>` | Created as `REPLACE_ME` |
+| With `github_repository`: CI user and role | `DEV_DLT_CI` | Pushes images with OIDC from GitHub environment `snowflake-image-dev` |
+| With `github_deploy`: deploy user | `DEV_DLT_DEPLOY` | Holds `admin_role`. Runs Terraform with OIDC from `snowflake-terraform-dev`. |
+
+Outside Snowflake, each environment has its own Terraform workspace and `.tfvars` file, its own encrypted state file on the `terraform-state` branch with its own `TFSTATE_KEY`, and two GitHub environments, `snowflake-image-<environment>` and `snowflake-terraform-<environment>`.
+
+Merges to `main` push the image to `dev` and deploy `dev` only. `test` and `prod` change only when you start `image.yml` and `deploy.yml` by hand with `-f environment=<name>`.
+
 ### Adding a second environment
 
 For `prod`, say, create the folder `pipelines/prod` with its pipeline files and a GitHub environment `snowflake-image-prod`, restricted to `main`, with its own two secrets. Then follow the steps above with a new workspace `prod` and a file `environments/prod.tfvars`, which needs its own `environment` and `name_prefix`. The targeted apply in step 2 is needed again. Each environment has its own image repository, so run the workflow with `-f environment=prod` too. To deploy it from GitHub as well, repeat [that section](#deploying-from-github) with `snowflake-terraform-prod`, and start `deploy.yml` with `-f environment=prod`: merges deploy only `dev`.
@@ -173,11 +204,11 @@ SELECT CURRENT_ORGANIZATION_NAME() || '-' || CURRENT_ACCOUNT_NAME();
 
 The workflow runs on its own only for changes to `runner/`, `pyproject.toml`, `uv.lock`, `.dockerignore` or the workflow file. Pull requests that touch these build and test the image but never push it; merging to `main` also pushes it to `dev`. The image is built and tested once, and that same image is pushed twice: under its commit SHA and under the environment's name. The tasks use the environment's tag, so the next task run after a push starts the new image without a Terraform apply, and its log begins with `dlt-runner built from commit <SHA>`. Other commits have no image, so don't use their SHA as a tag.
 
-To hold an environment on one image, set `image_tag` to that image's commit SHA and apply; pushes then no longer reach its tasks. Remove the setting and apply again to follow the environment's tag once more. To roll back without pinning, start the workflow by hand on the older commit's code, which moves the tag back. That each task run picks up the moved tag is expected but not yet confirmed against Snowflake, so check the commit in the first run's log after a push. For another environment, or to build the current `main` regardless of what changed, start the workflow by hand. Its `environment` input is the short name, such as `dev`.
+To hold an environment on one image, set `image_tag` to that image's commit SHA and apply; pushes then no longer reach its tasks. Remove the setting and apply again to follow the environment's tag once more. To roll back without pinning, start the workflow by hand on the older commit's code, which moves the tag back. Each task run picks up the moved tag, and the first line of its log names the commit. For another environment, or to build the current `main` regardless of what changed, start the workflow by hand. Its `environment` input is the short name, such as `dev`.
 
 ## Deploying from GitHub
 
-The `deploy` workflow runs Terraform after a merge to `main` that changes `terraform/` or `pipelines/`. It plans, waits for approval if the environment has required reviewers, then applies exactly that plan. It is off until you enable it, and it has not yet run against a real account.
+The `deploy` workflow runs Terraform after a merge to `main` that changes `terraform/` or `pipelines/`. It plans, waits for approval if the environment has required reviewers, then applies exactly that plan. It is off until you enable it.
 
 State is kept on a branch called `terraform-state`, one encrypted file per environment. The plan passed between the two jobs is encrypted too.
 
@@ -222,7 +253,7 @@ If an apply fails, the state is still stored. Fix the cause and start a new run;
 
 ### Plans on pull requests
 
-The `terraform-plan` workflow shows what a pull request would change in `dev` before it is merged. It runs when the pull request changes `terraform/` or `pipelines/`, logs in as the same deploy user, and never applies anything or stores state. It has not yet run against a real account.
+The `terraform-plan` workflow shows what a pull request would change in `dev` before it is merged. It runs when the pull request changes `terraform/` or `pipelines/`, logs in as the same deploy user, and never applies anything or stores state.
 
 `SNOWFLAKE_DEPLOY_ENABLED` switches it on together with `deploy`. The environment must also accept pull requests: in `snowflake-terraform-dev`, under "Deployment branches and tags", add a branch rule `refs/pull/*/merge` next to `main`. Do this for `dev` only. Without the rule GitHub refuses to start the job, and the check fails. Plans also need the state that `dev`'s first deployment stores, so they fail until you have finished the steps above.
 
@@ -330,6 +361,10 @@ ALTER SECRET DEV_DLT.DLT_PLATFORM.GITHUB_API__ACCESS_TOKEN
   SET SECRET_STRING = '<token>';
 ```
 
+While a placeholder remains, the job's log ends with `secret '<name>' is unset or still the placeholder`.
+
+The `github_api` example reads public repositories, so a fine-grained personal access token with access to public repositories only and no permissions is enough; it raises GitHub's rate limit. Don't use the token from `gh auth token`, which can write to your repositories. When the token expires, the run fails with a 401 until you set a new one.
+
 ## Running and checking a pipeline
 
 Tasks are named `DLT_<PIPELINE>`, and `terraform output task_names` lists them in full. A task can be run by hand while it is switched off:
@@ -348,6 +383,8 @@ ORDER BY scheduled_time DESC;
 
 The runner exits with an error when a load fails. Whether Snowflake then shows the task as `FAILED` is not confirmed, so check the logs and the loaded tables as well until it is.
 
+A successful run ends its log with `Load package … is LOADED and contains no failed jobs`.
+
 The job is named after the task with `_JOB` added. To read its last 200 log lines:
 
 ```sql
@@ -362,9 +399,20 @@ SELECT * FROM TABLE(DEV_DLT.DLT_PLATFORM.DLT_GITHUB_API_JOB!SPCS_GET_LOGS());
 
 Each run replaces the previous job.
 
+### Where the data lands
+
+Each pipeline loads into the schema named by its `dataset`, in the environment's database. dlt writes Snowflake names in upper case, so `dataset: github` in `dev` becomes `DEV_DLT.GITHUB`. Each resource becomes a table, such as `REPOS`. A nested list becomes a child table with two underscores, such as `REPOS__TOPICS`, linked to its parent through `_DLT_PARENT_ID`. dlt also keeps its own tables in the same schema: `_DLT_LOADS`, `_DLT_VERSION` and `_DLT_PIPELINE_STATE`.
+
+```sql
+SELECT * FROM DEV_DLT.GITHUB.REPOS;
+SELECT * FROM DEV_DLT.GITHUB._DLT_LOADS ORDER BY inserted_at DESC;
+```
+
+A column that is empty in every row of a run isn't created until a later run has a value for it. dlt warns about this in the log.
+
 ### If a job can't reach Snowflake's stage
 
-dlt uploads files to Snowflake's internal stage before loading them. The container may need an egress rule for the stage's host; this is untested. If a load fails while uploading, find the host with:
+dlt uploads files to Snowflake's internal stage before loading them. The first deployment needed no egress rule for this, but an account with different network settings might. If a load fails while uploading, find the stage's host with:
 
 ```sql
 SELECT value:type::STRING AS type, value:host::STRING AS host, value:port::STRING AS port
