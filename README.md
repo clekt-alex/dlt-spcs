@@ -154,21 +154,20 @@ terraform apply "-var-file=environments/dev.tfvars"
 
 ### What each environment creates
 
-Every environment is a separate copy, named by its `name_prefix`: here `DEV`, `TEST` and `PROD`. Apart from the admin database in an account they share, nothing is shared between them, so a pipeline runs in an environment only if its file is in that environment's folder under `pipelines/`.
+Every environment is a separate copy, named by its `name_prefix`: here `DEV`, `TEST` and `PROD`. Nothing is shared between them, so a pipeline runs in an environment only if its file is in that environment's folder under `pipelines/`.
 
 | Object | Name, for prefix `DEV` | Notes |
 | --- | --- | --- |
-| Admin database | `ADMIN_DB` | Shared with whatever else the account keeps there. Created by one environment per account; Terraform refuses to drop it. |
-| Platform schema | `ADMIN_DB.DLT_DEV` | `platform_schema`: `DLT` with one environment per account. Holds the objects below that live in a schema. |
-| Data database | `DEV_DLT` | Holds the loaded data, one schema per `dataset`. Terraform refuses to drop it. Skipped if `create_database = false`. |
+| Database | `DEV_DLT` | Holds the loaded data, one schema per `dataset`. Terraform refuses to drop it. Skipped if `create_database = false`. |
+| Schema | `DEV_DLT.DLT_PLATFORM` | Holds the objects below that live in a schema |
 | Warehouse | `DEV_DLT_WH` | X-Small, suspends after 60 seconds. Skipped if `create_warehouse = false`. |
 | Compute pool | `DEV_DLT_POOL` | `CPU_X64_XS`, 1 to `max_nodes` nodes, suspends after 60 seconds |
-| Image repository | `ADMIN_DB.DLT_DEV.IMAGES` | Holds `dlt-runner`, tagged by commit SHA and by environment name |
+| Image repository | `DEV_DLT.DLT_PLATFORM.IMAGES` | Holds `dlt-runner`, tagged by commit SHA and by environment name |
 | Role | `DEV_DLT_LOADER` | Runs the tasks and jobs, and owns the loaded tables. Granted to `admin_role`. |
-| Per pipeline: task | `ADMIN_DB.DLT_DEV.DLT_<PIPELINE>` | On its `schedule`, while `enabled: true` |
-| Per pipeline: job | `ADMIN_DB.DLT_DEV.DLT_<PIPELINE>_JOB` | Created by each run, replacing the last |
+| Per pipeline: task | `DEV_DLT.DLT_PLATFORM.DLT_<PIPELINE>` | On its `schedule`, while `enabled: true` |
+| Per pipeline: job | `DEV_DLT.DLT_PLATFORM.DLT_<PIPELINE>_JOB` | Created by each run, replacing the last |
 | Per pipeline: network rule and external access integration | `DLT_<PIPELINE>_EGRESS`, `DEV_DLT_<PIPELINE>_EAI` | The hosts in `egress` |
-| Per pipeline: secrets | `ADMIN_DB.DLT_DEV.<PIPELINE>__<SECRET>` | Created as `REPLACE_ME` |
+| Per pipeline: secrets | `DEV_DLT.DLT_PLATFORM.<PIPELINE>__<SECRET>` | Created as `REPLACE_ME` |
 | With `github_repository`: CI user and role | `DEV_DLT_CI` | Pushes images with OIDC from GitHub environment `snowflake-image-dev` |
 | With `github_deploy`: deploy user | `DEV_DLT_DEPLOY` | Holds `admin_role`. Runs Terraform with OIDC from `snowflake-terraform-dev`. |
 
